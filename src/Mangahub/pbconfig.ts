@@ -3,12 +3,12 @@ import { ContentRating, SourceIntents, type ExtensionInfo } from "@paperback/typ
 export default {
   name: "Mangahub",
   description: "Extension that pulls manga from mangahub.io",
-  version: "3.2.0",
+  version: "3.2.1",
   icon: "icon.png",
   language: "en",
   contentRating: ContentRating.MATURE,
   badges: [{ label: "Buggy", textColor: "#ffffff", backgroundColor: "#991B1B" }],
-  developers: [{ name: "Netsky", website: "https://github.com/TheNetsky" }],
+  developers: [{ name: "Rakha28", website: "https://github.com/Rakha28" }],
   capabilities: [
     SourceIntents.CHAPTER_PROVIDING,
     SourceIntents.SEARCH_RESULT_PROVIDING,

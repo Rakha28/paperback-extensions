@@ -23,6 +23,7 @@ import {
   MH_CDN_DOMAIN,
   MH_CDN_THUMBS_DOMAIN,
   MH_DOMAIN,
+  MH_PLACEHOLDER_IMAGE,
   type MangahubChapterNode,
   type MangahubMangaDetails,
   type MangahubMangaRow,
@@ -49,14 +50,29 @@ function toPageString(value: unknown): string {
   return "";
 }
 
-/** Thumbnail/image path -> absolute URL on the thumbs CDN (0.8 MH_CDN_THUMBS_DOMAIN). */
+/**
+ * Thumbnail/image path -> absolute URL on the thumbs CDN (0.8 MH_CDN_THUMBS_DOMAIN).
+ * Guarantees a valid URL: some API rows have no image and the 0.9 app rejects an
+ * empty imageUrl ("Could not convert JSValue: Invalid URL"), so those fall back
+ * to MH_PLACEHOLDER_IMAGE instead of an empty string.
+ */
 export function resolveThumbUrl(image: string | null | undefined): string {
   const value = typeof image === "string" ? image.trim() : "";
-  if (!value) return "";
-  // NOTE: the site returns relative paths, but keep already-absolute URLs as-is
-  // instead of producing "https://thumb.mghcdn.com/https://...".
-  if (/^https?:\/\//i.test(value)) return value;
-  return `${MH_CDN_THUMBS_DOMAIN}/${value.replace(/^\/+/, "")}`;
+  if (value) {
+    // NOTE: the site returns relative paths, but keep already-absolute URLs
+    // as-is instead of producing "https://thumb.mghcdn.com/https://...".
+    const candidate = /^https?:\/\//i.test(value)
+      ? value
+      : `${MH_CDN_THUMBS_DOMAIN}/${value.replace(/^\/+/, "")}`;
+    if (/^https?:\/\/[^\s]+$/i.test(candidate)) {
+      try {
+        return encodeURI(candidate);
+      } catch {
+        // Fall through to the placeholder when the value cannot be encoded.
+      }
+    }
+  }
+  return MH_PLACEHOLDER_IMAGE;
 }
 
 /** Page path from the chapter JSON -> absolute URL on the image CDN. */

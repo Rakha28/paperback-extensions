@@ -3,12 +3,12 @@ import { ContentRating, SourceIntents, type ExtensionInfo } from "@paperback/typ
 export default {
   name: "McReader",
   description: "Extension that pulls manga from mcreader.net (Manga-Raw.club)",
-  version: "2.1.0",
+  version: "2.1.1",
   icon: "icon.png",
   language: "en",
   contentRating: ContentRating.MATURE,
   badges: [],
-  developers: [{ name: "Netsky", website: "https://github.com/TheNetsky" }],
+  developers: [{ name: "Rakha28", website: "https://github.com/Rakha28" }],
   capabilities: [
     SourceIntents.CHAPTER_PROVIDING,
     SourceIntents.SEARCH_RESULT_PROVIDING,

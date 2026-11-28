@@ -12,6 +12,16 @@ export const MH_API_DOMAIN = `${MH_DOMAIN}/graphql`;
 export const MH_CDN_DOMAIN = "https://imgx.mghcdn.com";
 export const MH_CDN_THUMBS_DOMAIN = "https://thumb.mghcdn.com";
 
+/**
+ * Generic cover used when the API row has no image (the site itself renders an
+ * empty <img> for those titles). The 0.9 app rejects an empty imageUrl, so the
+ * extension points at a placeholder published next to the bundle.
+ * NOTE: replace this with the hosting URL of this repository if the extension
+ * is published somewhere else (the image lives at Mangahub/static/placeholder.png).
+ */
+export const MH_PLACEHOLDER_IMAGE =
+  "https://rakha28.github.io/paperback-extensions/Mangahub/static/placeholder.png";
+
 // --- State / cookie keys used by the mhub_access key flow. ---
 export const MHUB_KEY_STATE_KEY = "mhub_key";
 export const GENRES_CACHE_STATE_KEY = "mangahub_genres_cache";
