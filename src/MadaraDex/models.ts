@@ -242,6 +242,11 @@ export function homeUrl(): string {
   return `${DOMAIN}/`;
 }
 
+/** Encode a query string without URLSearchParams (the app's JS runtime does not provide it). */
+function queryString(pairs: readonly (readonly [string, string])[]): string {
+  return pairs.map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`).join("&");
+}
+
 /** Build an index listing URL: `/all/?mdxr_index=1[&order=..][&q=..][&genre_state[id]=include][&mdxr_page=N]`. */
 export function listingUrl(options: {
   page?: number;
@@ -250,17 +255,16 @@ export function listingUrl(options: {
   genreIds?: readonly string[];
 }): string {
   const page = Math.max(1, Math.floor(options.page ?? 1));
-  const params = new URLSearchParams();
-  params.set("mdxr_index", "1");
-  if (options.order) params.set("order", options.order);
-  if (options.query) params.set("q", options.query);
+  const params: [string, string][] = [["mdxr_index", "1"]];
+  if (options.order) params.push(["order", options.order]);
+  if (options.query) params.push(["q", options.query]);
 
   const genreIds = options.genreIds ?? [];
-  for (const genreId of genreIds) params.set(`genre_state[${genreId}]`, "include");
-  if (genreIds.length > 1) params.set("match", "all");
+  for (const genreId of genreIds) params.push([`genre_state[${genreId}]`, "include"]);
+  if (genreIds.length > 1) params.push(["match", "all"]);
 
-  if (page > 1) params.set("mdxr_page", String(page));
-  return `${DOMAIN}${LISTING_PATH}?${params.toString()}`;
+  if (page > 1) params.push(["mdxr_page", String(page)]);
+  return `${DOMAIN}${LISTING_PATH}?${queryString(params)}`;
 }
 
 /**
@@ -272,7 +276,10 @@ export function listingUrl(options: {
  * search URL shape from the site brief.
  */
 export function searchUrl(query: string, page: number): string {
-  const params = new URLSearchParams({ s: query, post_type: SEARCH_POST_TYPE });
-  if (page > 1) params.set("paged", String(Math.floor(page)));
-  return `${DOMAIN}/?${params.toString()}`;
+  const params: [string, string][] = [
+    ["s", query],
+    ["post_type", SEARCH_POST_TYPE],
+  ];
+  if (page > 1) params.push(["paged", String(Math.floor(page))]);
+  return `${DOMAIN}/?${queryString(params)}`;
 }

@@ -3,7 +3,7 @@ import { ContentRating, SourceIntents, type ExtensionInfo } from "@paperback/typ
 export default {
   name: "MadaraDex",
   description: "Extension that pulls manga from madaradex.org",
-  version: "3.3.0",
+  version: "3.3.1",
   icon: "icon.png",
   language: "en",
   contentRating: ContentRating.ADULT,

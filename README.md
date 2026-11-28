@@ -31,7 +31,7 @@ The repository root is served from the `gh-pages` branch (built bundles: `versio
 | Extension | Site | Version | Notes |
 | --- | --- | --- | --- |
 | **HiperDex** | https://hiperdex.com (also served on hiperdex.tv) | 3.3.0 | New client-rendered tRPC SPA |
-| **MadaraDex** | https://madaradex.org | 3.3.0 | Custom `madaradex-reader` Madara theme |
+| **MadaraDex** | https://madaradex.org | 3.3.1 | Custom `madaradex-reader` Madara theme |
 | **WebtoonXYZ** | https://www.webtoon.xyz | 3.3.0 | Standard WordPress Madara theme |
 | **Mangahub** | https://mangahub.io | 3.2.1 | GraphQL + `enc:v1` AES-GCM chapter decryption |
 | **McReader** | https://mcreader.net | 2.1.1 | Cheerio scraping |
