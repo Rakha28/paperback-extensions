@@ -1,0 +1,91 @@
+# 0.9 port notes — five extensions
+
+The published repository now carries five native Paperback **0.9** sources:
+**HiperDex**, **MadaraDex**, **WebtoonXYZ**, **Mangahub** and **McReader**.
+See the root [README.md](../README.md) for install/build/verify instructions and the feature table.
+
+This file replaces the original Mangahub+McReader port note. It records how the three 2026 site changes were
+handled and the limits of the verification.
+
+## Layout
+
+| Path | Purpose |
+| --- | --- |
+| `src/<Name>/` | TypeScript source of each 0.9 extension (`pbconfig.ts`, `main.ts`, `models.ts`, `network.ts`, `parsers.ts`, `forms.ts`, plus `polyfills.ts` for the cheerio sources) |
+| `bundles/` | Built 0.9 repository: `versioning.json`, `index.html`, `<Name>/{index.js,info.json,static/}` |
+| `<Name>/` (root) | The built 0.9 bundle for that extension; the original 0.8 bundle is kept as `source.0.8.js` |
+| `tools/integrate.mjs` | Copies `bundles/<Name>/` into the root `<Name>/` folders |
+| `tools/verify/` | VM harness + fixture routers + tests (`run-verify.mjs`) |
+| `.recon/` | Development-only recon: captured site HTML, the HiperDex tRPC contract, extracted 0.8 sources, reference implementations (git-ignored) |
+| `docs/API-0.9-PORTING.md` | The 0.9 API mapping used by all ports |
+
+## What changed on each site (why the 0.8 versions broke)
+
+**HiperDex** was relaunched as a client-rendered React SPA backed by tRPC; the HTML no longer contains any
+catalogue data. The extension now calls `GET /api/trpc/<procedure>?input={"json":...}` with the site's
+build-time `x-cfg-auth` header (superjson framing, payload at `result.data.json`). Procedures used:
+`series.bySlugWithGenres`, `series.chapters`, `reader.chapterPages` (image URL = `webpUrl`), `search.query`,
+`search.genres`, `recommendations.trending`, `recommendations.latestChapters`. Reverse-engineering evidence is
+in `.recon/API-CONTRACT.md`; the API key is re-scraped from the site bundle and retried once on 401.
+
+**MadaraDex** is still WordPress but with a heavily customised child theme (`madaradex-reader`): title pages
+moved to `/title/<slug>/`, cards are `article.mdxr-card`, metadata lives in `data-detail-*`/`data-term-group`
+attributes, the chapter list is server-paginated behind
+`GET /title/<slug>/ajax/chapters/?mdxr_chapter_page=N`, and the index/search use `mdxr_*` query parameters.
+Chapter page images are exposed in `data-mdx-protected-src` (the site hides `src` behind its Turnstile
+image-protection plugin) — see the caveat below.
+
+**WebtoonXYZ** is still a standard WordPress Madara install, so the 0.8 logic is preserved almost verbatim:
+numeric post ids, `/read/<slug>/` paths, `POST /read/<slug>/ajax/chapters` (with a server-rendered fallback),
+`div.page-break` images from whitespace-padded `data-src`, and `madara_load_more` home sections.
+
+Mangahub and McReader were already 0.9 and are unchanged in this round.
+
+## Verification
+
+```bash
+npm run tsc
+npm run bundle
+node tools/verify/run-verify.mjs --final
+```
+
+The suite builds a stubbed `Application` in a Node VM, loads each built bundle, and routes requests to
+fixture routers:
+
+- captured live/archived HTML for MadaraDex (home, detail, chapter, index, search, chapter-AJAX pages) and
+  WebtoonXYZ (home, detail, chapter, search, genre);
+- a tRPC fixture router for HiperDex implementing the contract's procedures, framing (batch and non-batch);
+- mocks for the 0.8 Madara admin-ajax endpoints and for the MadaraDex CDN image probe.
+
+It asserts the 0.9 object graph, field mappings, newest-first chapters with real dates, absolute non-empty
+image URLs, discover pagination, advanced search round-trips, cookie storage and Cloudflare mapping.
+
+**Limitation:** the three sites are blocked from the development machine at ISP level, so these are not live
+end-to-end tests. Ground truth is the sites' own current HTML (captured via archive/reader proxies) and, for
+HiperDex, its own client bundle. Live drift is the residual risk.
+
+## MadaraDex chapter-image caveat
+
+`cdn.madaradex.org` only serves chapter images after the site's image-protection JS completes a Cloudflare
+Turnstile check and stores an `mdx_ready` cookie (the flow is reproduced in `.recon/live/image-protection.js`).
+The extension returns the `data-mdx-protected-src` URLs, probes the first page with the correct Referer, and on
+403 raises `CloudflareError` pointing at the chapter page so the app's bypass web view can run the check;
+`cloudflareBypassCompleted` stores every resulting cookie. Because the app's image loader does not use extension
+interceptors, those cookies/headers may not reach the CDN and images can still fail. Metadata, chapter lists,
+search and home are unaffected and fully tested.
+
+## Known residual risks
+
+- No live API/page validation was possible for the three sites (ISP block); the HiperDex tRPC contract is
+  derived from the site's own client bundle.
+- The HiperDex API key is embedded in the site bundle; if the site rotates it and changes the extraction
+  pattern, the extension reports an informative 401 instead of self-healing.
+- WebtoonXYZ's POST endpoints (chapter AJAX, `madara_load_more`) are exercised from fixtures and both paths
+  have server-rendered fallbacks, but they could not be called live today.
+
+## 3.3.1 hotfix (2026-11-28)
+
+MadaraDex home shelves failed to paginate in the app with `Can't find variable: URLSearchParams`: the index/search URL
+builders used `URLSearchParams`, which the Paperback JavaScript runtime does not provide (it worked in the Node test
+harness, which did). `listingUrl()`/`searchUrl()` now build query strings with `encodeURIComponent`; the harness no
+longer injects `URLSearchParams` so this class of bug fails in tests. MadaraDex 3.3.0 -> 3.3.1.

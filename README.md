@@ -30,8 +30,8 @@ The repository root is served from the `gh-pages` branch (built bundles: `versio
 
 | Extension | Site | Version | Notes |
 | --- | --- | --- | --- |
-| **HiperDex** | https://hiperdex.com (also served on hiperdex.tv) | 3.3.0 | New client-rendered tRPC SPA |
-| **MadaraDex** | https://madaradex.org | 3.3.1 | Custom `madaradex-reader` Madara theme |
+| **HiperDex** | https://hiperdex.com (also served on hiperdex.tv) | 3.3.1 | New client-rendered tRPC SPA; accepts 0.8-era chapter ids |
+| **MadaraDex** | https://madaradex.org | 3.3.2 | Custom `madaradex-reader` Madara theme; resolves legacy numeric manga ids |
 | **WebtoonXYZ** | https://www.webtoon.xyz | 3.3.0 | Standard WordPress Madara theme |
 | **Mangahub** | https://mangahub.io | 3.2.1 | GraphQL + `enc:v1` AES-GCM chapter decryption |
 | **McReader** | https://mcreader.net | 2.1.1 | Cheerio scraping |
@@ -60,6 +60,15 @@ has no image for (the 0.9 app rejects an empty `imageUrl`).
 
 **McReader** — cheerio scraping of mcreader.net (currently redirecting to mgeko.cc), discover sections, title
 and genre search, page resolution.
+
+## Migrating an old (0.8-era) library
+
+Entries saved by the old Madara-template extensions used different extension ids (numeric
+WordPress post ids for MadaraDex, legacy chapter-id shapes for HiperDex), so a restored backup can
+show titles that fail to load. Both 0.9 extensions now also accept those legacy ids directly, and
+`tools/migrate/` contains a verified backup migration CLI (`migrate-pas-backup.mjs` +
+`verify-backup.mjs`) that rewrites a `.pas5` backup to the canonical 0.9 ids. See
+`docs/MIGRATION-0.8-TO-0.9-LIBRARY.md` and `tools/migrate/README.md`.
 
 ## Build locally
 

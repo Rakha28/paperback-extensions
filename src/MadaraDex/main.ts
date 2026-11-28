@@ -42,6 +42,8 @@ import {
   GENRES_STATE_TTL_MS,
   HOME_CACHE_TTL_MS,
   LAST_CHAPTER_URL_STATE_KEY,
+  LEGACY_MANGA_IDS_MAX,
+  LEGACY_MANGA_ID_STATE_KEY,
   MAX_CHAPTER_PAGES,
   MAX_LISTING_PAGES,
   chapterListPageUrl,
@@ -49,7 +51,9 @@ import {
   completedMetadata,
   discoverSectionSpec,
   homeUrl,
+  isLegacyNumericMangaId,
   isPlainRecord,
+  legacyMangaIdUrl,
   listingUrl,
   normalizeChapterId,
   normalizeMangaId,
@@ -61,13 +65,16 @@ import {
   titleUrl,
   type MadaraDexGenre,
   type MadaraDexGenreCache,
+  type MadaraDexLegacyMangaIdCache,
 } from "./models";
 import {
   MadaraDexInterceptor,
   hasImageAuthCookie,
   probeImageAccess,
   requestHtml,
+  requestHtmlDocument,
   requestHtmlOrUndefined,
+  slugFromResolvedPage,
 } from "./network";
 import {
   buildChapters,
@@ -85,11 +92,13 @@ import {
   toSimpleItems,
 } from "./parsers";
 
-function requireMangaId(mangaId: string, method: string): string {
-  const slug = normalizeMangaId(mangaId);
-  if (!slug) throw new Error(`MadaraDex: ${method} was called without a mangaId.`);
-  return slug;
-}
+/** A mangaId resolved for requests while keeping the id the app should keep storing. */
+type ResolvedManga = {
+  /** Slug used in every request URL (numeric legacy ids are resolved to it). */
+  slug: string;
+  /** Id returned in SourceManga/ChapterDetails: the numeric input when there was one. */
+  mangaId: string;
+};
 
 export class MadaraDexExtension implements ExtensionImpl<typeof MadaraDexConfig> {
   private readonly rateLimiter = new BasicRateLimiter("main", {
@@ -104,6 +113,9 @@ export class MadaraDexExtension implements ExtensionImpl<typeof MadaraDexConfig>
   private homeCache?: { fetchedAt: number; $: CheerioAPI };
   private homeFetch?: Promise<CheerioAPI>;
 
+  /** Instance cache of legacy numeric post id -> slug (Application state is the durable one). */
+  private readonly legacyMangaIdCache = new Map<string, string>();
+
   async initialise(): Promise<void> {
     this.cookieStorage.registerInterceptor();
     this.rateLimiter.registerInterceptor();
@@ -111,13 +123,94 @@ export class MadaraDexExtension implements ExtensionImpl<typeof MadaraDexConfig>
   }
 
   // ---------------------------------------------------------------------------
+  // mangaId resolution: slug as today, legacy numeric WordPress post id otherwise
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Turn whatever the app stored into the slug used by the site.
+   *
+   * A slug (or /title/<slug>/ URL) behaves exactly as before. A legacy numeric
+   * WordPress post id (stored by 0.8-era extensions) is resolved to its slug once
+   * via `GET /?p=<id>` and then cached in Application state; the id the app gets
+   * back in SourceManga/ChapterDetails stays the original numeric one, so the
+   * stored chapter/progress graph keeps pointing at the same library entry.
+   */
+  private async resolveMangaId(mangaId: string, method: string): Promise<ResolvedManga> {
+    const raw = String(mangaId ?? "").trim();
+    if (!raw) throw new Error(`MadaraDex: ${method} was called without a mangaId.`);
+    if (!isLegacyNumericMangaId(raw)) {
+      const slug = normalizeMangaId(raw);
+      return { slug, mangaId: slug };
+    }
+    return { slug: await this.resolveLegacyMangaId(raw), mangaId: raw };
+  }
+
+  /** Resolve a legacy numeric post id to its /title/<slug>/ slug (one request, then cached). */
+  private async resolveLegacyMangaId(postId: string): Promise<string> {
+    const fromInstance = this.legacyMangaIdCache.get(postId);
+    if (fromInstance !== undefined) return fromInstance;
+
+    const fromState = this.readLegacyMangaIdCache()[postId];
+    if (fromState !== undefined) {
+      this.legacyMangaIdCache.set(postId, fromState);
+      return fromState;
+    }
+
+    const url = legacyMangaIdUrl(postId);
+    let slug = "";
+    try {
+      slug = slugFromResolvedPage(await requestHtmlDocument(url));
+    } catch (error) {
+      throw new Error(
+        `MadaraDex could not resolve the saved numeric mangaId "${postId}" (a WordPress post id) to a title page: the request to ${url} failed (${error instanceof Error ? error.message : String(error)}). Re-add this title from search to refresh the saved id.`,
+      );
+    }
+    if (!slug) {
+      throw new Error(
+        `MadaraDex resolved the saved numeric mangaId "${postId}" at ${url}, but that page exposed no /title/<slug>/ URL (checked the final response URL, <link rel="canonical">, og:url and the page's title links). Re-add this title from search to refresh the saved id.`,
+      );
+    }
+
+    this.legacyMangaIdCache.set(postId, slug);
+    this.rememberLegacyMangaId(postId, slug);
+    return slug;
+  }
+
+  private readLegacyMangaIdCache(): MadaraDexLegacyMangaIdCache {
+    const state = Application.getState(LEGACY_MANGA_ID_STATE_KEY);
+    if (!isPlainRecord(state)) return {};
+    const cache: MadaraDexLegacyMangaIdCache = {};
+    for (const [postId, slug] of Object.entries(state)) {
+      if (!isLegacyNumericMangaId(postId)) continue;
+      if (typeof slug !== "string" || slug.trim() === "") continue;
+      cache[postId] = slug.trim();
+    }
+    return cache;
+  }
+
+  private rememberLegacyMangaId(postId: string, slug: string): void {
+    const cache = this.readLegacyMangaIdCache();
+    cache[postId] = slug;
+    // Keep the cache bounded: a huge legacy library must not grow Application state forever.
+    const keys = Object.keys(cache);
+    const bounded: MadaraDexLegacyMangaIdCache = {};
+    for (const key of keys.slice(Math.max(0, keys.length - LEGACY_MANGA_IDS_MAX))) {
+      bounded[key] = cache[key] ?? "";
+    }
+    Application.setState(bounded, LEGACY_MANGA_ID_STATE_KEY);
+  }
+
+  // ---------------------------------------------------------------------------
   // Manga details
   // ---------------------------------------------------------------------------
 
   async getMangaDetails(mangaId: string): Promise<SourceManga> {
-    const slug = requireMangaId(mangaId, "getMangaDetails");
-    const $ = await requestHtml(titleUrl(slug));
-    return parseMangaDetails($, slug);
+    const resolved = await this.resolveMangaId(mangaId, "getMangaDetails");
+    const $ = await requestHtml(titleUrl(resolved.slug));
+    const details = parseMangaDetails($, resolved.slug);
+    // A legacy numeric post id is kept in the returned SourceManga so the app's stored
+    // ids stay stable; every request above still used the resolved slug.
+    return resolved.mangaId === resolved.slug ? details : { ...details, mangaId: resolved.mangaId };
   }
 
   // ---------------------------------------------------------------------------
@@ -125,8 +218,8 @@ export class MadaraDexExtension implements ExtensionImpl<typeof MadaraDexConfig>
   // ---------------------------------------------------------------------------
 
   async getChapters(sourceManga: SourceManga): Promise<Chapter[]> {
-    const slug = requireMangaId(sourceManga.mangaId, "getChapters");
-    const detailUrl = titleUrl(slug);
+    const resolved = await this.resolveMangaId(sourceManga.mangaId, "getChapters");
+    const detailUrl = titleUrl(resolved.slug);
     const $ = await requestHtml(detailUrl);
 
     const rows = parseChapterRows($);
@@ -138,7 +231,7 @@ export class MadaraDexExtension implements ExtensionImpl<typeof MadaraDexConfig>
     // The site paginates the chapter list server-side behind the same mdxr_chapter_page
     // parameter: past the last page the AJAX endpoint answers 404 (keiyoushi relies on that).
     for (let guard = 0; continuePaging && guard < MAX_CHAPTER_PAGES; guard++) {
-      const pageDocument = await requestHtmlOrUndefined(chapterListPageUrl(slug, nextPage));
+      const pageDocument = await requestHtmlOrUndefined(chapterListPageUrl(resolved.slug, nextPage));
       if (pageDocument === undefined) break;
 
       const fresh = parseChapterRows(pageDocument).filter((row) => !seen.has(row.chapterId));
@@ -156,9 +249,11 @@ export class MadaraDexExtension implements ExtensionImpl<typeof MadaraDexConfig>
 
     if (rows.length === 0) {
       throw new Error(
-        `MadaraDex couldn't find any chapters for mangaId "${slug}" at ${detailUrl} (empty chapter list or changed layout).`,
+        `MadaraDex couldn't find any chapters for mangaId "${sourceManga.mangaId}" at ${detailUrl} (empty chapter list or changed layout).`,
       );
     }
+    // NOTE: the original sourceManga is attached unchanged, so a legacy numeric mangaId
+    // survives in every Chapter the app stores.
     return buildChapters(rows, sourceManga);
   }
 
@@ -167,15 +262,19 @@ export class MadaraDexExtension implements ExtensionImpl<typeof MadaraDexConfig>
   // ---------------------------------------------------------------------------
 
   async getChapterDetails(chapter: Chapter): Promise<ChapterDetails> {
-    const slug = requireMangaId(chapter.sourceManga.mangaId, "getChapterDetails");
+    const resolved = await this.resolveMangaId(chapter.sourceManga.mangaId, "getChapterDetails");
     const chapterId = normalizeChapterId(chapter.chapterId);
     if (!chapterId) {
-      throw new Error(`MadaraDex: getChapterDetails received an empty chapterId (mangaId "${slug}").`);
+      throw new Error(
+        `MadaraDex: getChapterDetails received an empty chapterId (mangaId "${chapter.sourceManga.mangaId}").`,
+      );
     }
 
-    const url = chapterPageUrl(slug, chapterId);
+    const url = chapterPageUrl(resolved.slug, chapterId);
     const $ = await requestHtml(url);
-    const details = parseChapterDetails($, slug, chapterId, url);
+    // The returned details keep the id form the app stored (numeric for old entries);
+    // the request above used the resolved slug.
+    const details = parseChapterDetails($, resolved.mangaId, chapterId, url);
 
     // Remember the chapter page: network.ts uses it as the Referer for cdn.madaradex.org.
     Application.setState(url, LAST_CHAPTER_URL_STATE_KEY);

@@ -1,0 +1,1320 @@
+// Independent, fixture-driven behaviour tests for the three new Paperback 0.9 ports.
+//
+// Expectations are derived from the recon dossier (.recon/dossier/*, .recon/API-CONTRACT.md,
+// the 0.8 Madara base/parser) and the captured HTML fixtures only - never from reading the
+// dev source. Each extension is driven through tools/verify/runtime.mjs with a fixture router.
+
+import {
+  createRuntime,
+  loadExtension,
+  check,
+  checkAsync,
+  assert,
+  assertEqual,
+  assertIncludes,
+} from "./runtime.mjs";
+import {
+  createHiperdexHandlers,
+  CDN as HIPERDEX_CDN,
+  API_BASE as HIPERDEX_API_BASE,
+  API_KEY as HIPERDEX_API_KEY,
+  DUPLICATE_SERIES_SLUG,
+} from "./hiperdex-mock.mjs";
+import {
+  createMadaraDexHandlers,
+  DOMAIN as MADARADEX_DOMAIN,
+  SLUG as MADARADEX_SLUG,
+  POST_ID as MADARADEX_POST_ID,
+  HTML_CANONICAL_POST_ID as MADARADEX_HTML_CANONICAL_POST_ID,
+  NO_SLUG_POST_ID as MADARADEX_NO_SLUG_POST_ID,
+} from "./madaradex-mock.mjs";
+import {
+  createWebtoonXYZHandlers,
+  DOMAIN as WEBTOON_DOMAIN,
+  DETAIL_SLUG as WEBTOON_SLUG,
+} from "./webtoonxyz-mock.mjs";
+
+// ---------------------------------------------------------------------------
+// Expected values, typed from the captured fixtures / recon (independent of src/).
+// ---------------------------------------------------------------------------
+
+// .recon/live/madaradex_chapter.html: div.reading-content div.page-break img[data-mdx-protected-src]
+const MADARADEX_PAGES = [
+  "https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/0.webp",
+  "https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/1.webp",
+  "https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/2.webp",
+  "https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/3.webp",
+  "https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/4.webp",
+  "https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/5.webp",
+  "https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/6.webp",
+  "https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/7.webp",
+  "https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/8.webp",
+  "https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/9.webp",
+  "https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/10.webp",
+  "https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/11.webp",
+  "https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/12.webp",
+  "https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/13.webp",
+];
+
+// .recon/live/madaradex_detail.html: [data-term-group='genres'] a.mdxr-detail-term
+const MADARADEX_GENRES = ["Drama", "Fantasy", "Harem", "Mature", "School Life", "Supernatural"];
+
+// .recon/live/webtoonxyz_chapter.html: div.page-break > img[data-src], trimmed
+const WEBTOON_PAGES = [
+  "https://cdn8.webtoon.xyz/manga_6609615f151c9/814fad62188a9a78e0a6e82e5ec84c08/01.jpg",
+  "https://cdn8.webtoon.xyz/manga_6609615f151c9/814fad62188a9a78e0a6e82e5ec84c08/02.jpg",
+  "https://cdn8.webtoon.xyz/manga_6609615f151c9/814fad62188a9a78e0a6e82e5ec84c08/03.jpg",
+  "https://cdn8.webtoon.xyz/manga_6609615f151c9/814fad62188a9a78e0a6e82e5ec84c08/04.jpg",
+  "https://cdn8.webtoon.xyz/manga_6609615f151c9/814fad62188a9a78e0a6e82e5ec84c08/05.jpg",
+  "https://cdn8.webtoon.xyz/manga_6609615f151c9/814fad62188a9a78e0a6e82e5ec84c08/06.jpg",
+  "https://cdn8.webtoon.xyz/manga_6609615f151c9/814fad62188a9a78e0a6e82e5ec84c08/07.jpg",
+  "https://cdn8.webtoon.xyz/manga_6609615f151c9/814fad62188a9a78e0a6e82e5ec84c08/08.jpg",
+  "https://cdn8.webtoon.xyz/manga_6609615f151c9/814fad62188a9a78e0a6e82e5ec84c08/09.jpg",
+  "https://cdn8.webtoon.xyz/manga_6609615f151c9/814fad62188a9a78e0a6e82e5ec84c08/10.jpg",
+];
+
+const WEBTOON_SEARCH_FIRST_IMAGE =
+  WEBTOON_DOMAIN + "/wp-content/uploads/2025/11/The-Wandering-Knights-Survival-Manual-193x278.jpg";
+
+const DISCOVER_TYPES = [
+  "featuredCarouselItem",
+  "simpleCarouselItem",
+  "prominentCarouselItem",
+  "chapterUpdatesCarouselItem",
+  "genresCarouselItem",
+];
+
+// ---------------------------------------------------------------------------
+// Small assertion helpers
+// ---------------------------------------------------------------------------
+
+function headerValue(headers, name) {
+  if (!headers) return undefined;
+  const wanted = name.toLowerCase();
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === wanted) return headers[key];
+  }
+  return undefined;
+}
+
+function isAbsoluteHttpUrl(value) {
+  return typeof value === "string" && /^https?:\/\/\S+$/.test(value);
+}
+
+function isRealDate(value) {
+  return Object.prototype.toString.call(value) === "[object Date]" && !Number.isNaN(value.getTime());
+}
+
+function lastCall(calls, procedure) {
+  for (let index = calls.length - 1; index >= 0; index -= 1) {
+    if (calls[index].procedure === procedure) return calls[index];
+  }
+  return undefined;
+}
+
+function assertSearchItems(items) {
+  assert(Array.isArray(items), "search items must be an array");
+  for (const item of items) {
+    assert(item && typeof item === "object", "search item must be an object");
+    assert(
+      typeof item.mangaId === "string" && item.mangaId.length > 0,
+      "search item mangaId must be a non-empty string, got " + JSON.stringify(item.mangaId),
+    );
+    assert(
+      typeof item.title === "string" && item.title.length > 0,
+      "search item title must be a non-empty string for " + JSON.stringify(item.mangaId),
+    );
+    assert(
+      isAbsoluteHttpUrl(item.imageUrl),
+      "search item imageUrl must be a non-empty absolute http(s) URL, got " +
+        JSON.stringify(item.imageUrl) +
+        " for " +
+        item.mangaId,
+    );
+  }
+}
+
+function assertDiscoverItems(items) {
+  assert(Array.isArray(items), "discover items must be an array");
+  for (const item of items) {
+    assert(item && typeof item === "object", "discover item must be an object");
+    assert(
+      DISCOVER_TYPES.indexOf(item.type) !== -1,
+      "unknown DiscoverSectionItem.type " + JSON.stringify(item.type),
+    );
+    if (item.type === "genresCarouselItem") {
+      assert(typeof item.name === "string" && item.name.length > 0, "genresCarouselItem.name");
+      assert(
+        item.searchQuery && typeof item.searchQuery.title === "string",
+        "genresCarouselItem.searchQuery.title",
+      );
+      continue;
+    }
+    assert(
+      typeof item.mangaId === "string" && item.mangaId.length > 0,
+      "discover item mangaId must be a non-empty string for " + JSON.stringify(item.title),
+    );
+    assert(
+      typeof item.title === "string" && item.title.length > 0,
+      "discover item title must be a non-empty string for " + JSON.stringify(item.mangaId),
+    );
+    assert(
+      isAbsoluteHttpUrl(item.imageUrl),
+      "discover item imageUrl must be a non-empty absolute http(s) URL, got " +
+        JSON.stringify(item.imageUrl) +
+        " for " +
+        item.mangaId,
+    );
+    if (item.publishDate !== undefined) {
+      assert(isRealDate(item.publishDate), "chapterUpdatesCarouselItem.publishDate must be a real Date");
+    }
+  }
+}
+
+function findSelectRow(sections, optionTitle) {
+  for (const section of sections ?? []) {
+    for (const element of section?.items ?? []) {
+      const params = element?.form?.params;
+      if (!params || !Array.isArray(params.items) || typeof params.onValueChange !== "string") continue;
+      const option = params.items.find((candidate) => candidate && (candidate.title === optionTitle || candidate.id === optionTitle));
+      if (option) return { params, option };
+    }
+  }
+  return null;
+}
+
+async function assertDiscoverSections(ext, label) {
+  const sections = await checkAsync(label + ": getDiscoverSections()", async () => {
+    const value = await ext.getDiscoverSections();
+    assert(Array.isArray(value) && value.length > 0, "expected at least one discover section");
+    return value;
+  });
+  if (!sections) return;
+  check(label + ": discover sections are well formed", () => {
+    for (const section of sections) {
+      assert(typeof section.id === "string" && section.id.length > 0, "discover section id");
+      assert(typeof section.title === "string" && section.title.length > 0, "discover section title");
+      assert(typeof section.type === "number", "discover section type must be a DiscoverSectionType number, got " + JSON.stringify(section.type));
+    }
+    return sections.map((section) => section.id);
+  });
+  for (const section of sections) {
+    const page = await checkAsync(label + ": getDiscoverSectionItems('" + section.id + "')", async () => {
+      const value = await ext.getDiscoverSectionItems(section, undefined);
+      assert(value && Array.isArray(value.items), "getDiscoverSectionItems must return { items: [] }");
+      assert(value.items.length > 0, "discover section '" + section.id + "' returned no items");
+      return value;
+    });
+    if (page) {
+      check(label + ": discover items for '" + section.id + "' are valid", () => {
+        assertDiscoverItems(page.items);
+        return page.items.length;
+      });
+    }
+  }
+}
+
+// The app's scroll-more path: the user scrolls a discover shelf and the app calls
+// getDiscoverSectionItems(section, firstPage.metadata). This is what used to crash with
+// "Can't find variable: URLSearchParams" inside MadaraDex listingUrl().
+async function assertMadaraDexScrollMore(ext, runtime) {
+  const sections = await checkAsync("MadaraDex: getDiscoverSections() for scroll-more", async () => {
+    const value = await ext.getDiscoverSections();
+    assert(Array.isArray(value) && value.length > 0, "no discover sections to scroll");
+    return value;
+  });
+  if (!sections) return;
+
+  const expectedOrder = { hot_popular: "popular", new_titles: "new", latest_updates: null };
+
+  for (const section of sections) {
+    const expected = expectedOrder[section.id];
+    const beforePage1 = runtime.requests.length;
+    const first = await checkAsync(
+      "MadaraDex: discover '" + section.id + "' page 1 provides scroll-more metadata",
+      async () => {
+        const value = await ext.getDiscoverSectionItems(section, undefined);
+        assert(value && Array.isArray(value.items) && value.items.length > 0, "page 1 of '" + section.id + "' is empty");
+        assert(
+          value.metadata && typeof value.metadata === "object",
+          "section '" + section.id + "' returned no pagination metadata, so the app cannot scroll for more",
+        );
+        return value;
+      },
+    );
+    if (!first) continue;
+
+    const page2 = await checkAsync(
+      "MadaraDex: discover '" + section.id + "' scroll-more page 2 returns items",
+      async () => {
+        const value = await ext.getDiscoverSectionItems(section, first.metadata);
+        assert(value && Array.isArray(value.items), "page 2 must resolve to { items }");
+        assert(value.items.length > 0, "page 2 of '" + section.id + "' returned no items");
+        assertDiscoverItems(value.items);
+        return value;
+      },
+    );
+
+    if (page2) {
+      await checkAsync(
+        "MadaraDex: discover '" + section.id + "' page 2 requests the /all/ listing with its order",
+        async () => {
+          const urls = runtime.requests.slice(beforePage1).map((request) => request.url);
+          const listing = urls.find((url) => /\/all\//.test(url));
+          assert(listing, "page 2 made no /all/ listing request; requests: " + JSON.stringify(urls));
+          assert(listing.indexOf("mdxr_index=1") !== -1, "continuation URL must carry mdxr_index=1: " + listing);
+          if (expected) {
+            assert(
+              listing.indexOf("order=" + expected) !== -1,
+              "continuation URL must carry order=" + expected + ": " + listing,
+            );
+          }
+          return listing;
+        },
+      );
+
+      if (page2.metadata) {
+        await checkAsync(
+          "MadaraDex: discover '" + section.id + "' deeper continuation requests mdxr_page",
+          async () => {
+            const beforePage3 = runtime.requests.length;
+            const page3 = await ext.getDiscoverSectionItems(section, page2.metadata);
+            assert(page3 && Array.isArray(page3.items), "page 3 must resolve to { items }");
+            assert(page3.items.length > 0, "page 3 of '" + section.id + "' returned no items");
+            assertDiscoverItems(page3.items);
+            const urls = runtime.requests.slice(beforePage3).map((request) => request.url);
+            const paginated = urls.find((url) => /[?&]mdxr_page=/.test(url));
+            assert(paginated, "deeper continuation made no mdxr_page request; requests: " + JSON.stringify(urls));
+            assert(/[?&]mdxr_page=2(&|$)/.test(paginated), "expected mdxr_page=2, got " + paginated);
+            assert(paginated.indexOf("mdxr_index=1") !== -1, "continuation URL must carry mdxr_index=1: " + paginated);
+            if (expected) {
+              assert(
+                paginated.indexOf("order=" + expected) !== -1,
+                "continuation URL must carry order=" + expected + ": " + paginated,
+              );
+            }
+            return { items: page3.items.length, url: paginated };
+          },
+        );
+      }
+    }
+  }
+}
+
+async function assertWebtoonScrollMore(ext, runtime) {
+  const sections = await checkAsync("WebtoonXYZ: getDiscoverSections() for scroll-more", async () => {
+    const value = await ext.getDiscoverSections();
+    assert(Array.isArray(value) && value.length > 0, "no discover sections to scroll");
+    return value;
+  });
+  if (!sections) return;
+
+  for (const section of sections) {
+    const first = await checkAsync(
+      "WebtoonXYZ: discover '" + section.id + "' page 1 provides scroll-more metadata",
+      async () => {
+        const value = await ext.getDiscoverSectionItems(section, undefined);
+        assert(value && Array.isArray(value.items) && value.items.length > 0, "page 1 of '" + section.id + "' is empty");
+        assert(
+          value.metadata && typeof value.metadata === "object",
+          "section '" + section.id + "' returned no pagination metadata, so the app cannot scroll for more",
+        );
+        return value;
+      },
+    );
+    if (!first) continue;
+    await checkAsync("WebtoonXYZ: discover '" + section.id + "' scroll-more page 2 returns items", async () => {
+      const before = runtime.requests.length;
+      const value = await ext.getDiscoverSectionItems(section, first.metadata);
+      assert(value && Array.isArray(value.items), "page 2 must resolve to { items }");
+      assert(value.items.length > 0, "page 2 of '" + section.id + "' returned no items");
+      assertDiscoverItems(value.items);
+      const urls = runtime.requests.slice(before).map((request) => request.url);
+      assert(urls.length > 0, "page 2 made no request");
+      assert(
+        urls.some((url) => url.indexOf("/wp-admin/admin-ajax.php") !== -1),
+        "page 2 must continue via the madara_load_more admin-ajax endpoint; requests: " + JSON.stringify(urls),
+      );
+      return value;
+    });
+  }
+}
+
+async function assertHiperDexScrollMore(ext) {
+  await checkAsync("HiperDex: discover scroll-more continuation is safe for every paginated section", async () => {
+    const sections = await ext.getDiscoverSections();
+    assert(Array.isArray(sections) && sections.length > 0, "no discover sections to scroll");
+    let continued = 0;
+    for (const section of sections) {
+      const first = await ext.getDiscoverSectionItems(section, undefined);
+      assert(first && Array.isArray(first.items), "page 1 of '" + section.id + "' is malformed");
+      if (!first.metadata) continue;
+      const second = await ext.getDiscoverSectionItems(section, first.metadata);
+      assert(second && Array.isArray(second.items), "page 2 of '" + section.id + "' must resolve to { items }");
+      if (second.items.length > 0) assertDiscoverItems(second.items);
+      continued += 1;
+    }
+    assert(continued > 0, "no HiperDex discover section returned pagination metadata");
+    return continued;
+  });
+}
+
+async function assertAdvancedSearchFormRoundTrip(ext, runtime, label, requestPattern) {
+  const form = await checkAsync(label + ": getAdvancedSearchForm()", async () => {
+    const value = await ext.getAdvancedSearchForm({ title: "", metadata: undefined });
+    assert(value && typeof value.getSections === "function", "form must expose getSections()");
+    return value;
+  });
+  if (!form) return;
+  await checkAsync(label + ": genre selection round-trips into a genre-filtered request", async () => {
+    const sections = form.getSections();
+    const serialized = JSON.stringify(sections);
+    assertIncludes(serialized, "\u0022Action\u0022", "Action genre option");
+    const row = findSelectRow(sections, "Action");
+    assert(row, "no SelectRow containing an 'Action' genre option");
+    const selector = runtime.Application.SelectorRegistry.selector(row.params.onValueChange);
+    await selector([row.option.id]);
+    const metadata = form.getSearchQueryMetadata();
+    const result = await ext.getSearchResults({ title: "", metadata }, undefined, undefined);
+    assert(result && Array.isArray(result.items) && result.items.length > 0, "genre-filtered search returned no items");
+    assertSearchItems(result.items);
+    const request = runtime.requests.find((candidate) => requestPattern.test(candidate.url));
+    assert(
+      request,
+      "no request matching " + requestPattern + " was made; requests: " + JSON.stringify(runtime.requests.map((entry) => entry.url)),
+    );
+    return { metadata, count: result.items.length, url: request.url };
+  });
+}
+
+async function assertCloudflareError(bundlePath, label, callMethod) {
+  const runtime = createRuntime({
+    handlers: [
+      {
+        match: () => true,
+        status: 403,
+        headers: { "Content-Type": "text/html" },
+        body: "<html><head><title>Just a moment...</title></head><body>cloudflare challenge</body></html>",
+      },
+    ],
+  });
+  let loaded = null;
+  try {
+    loaded = loadExtension(bundlePath, runtime);
+    await loaded.extension.initialise();
+  } catch {
+    loaded = null;
+  }
+  if (!loaded) return;
+  await checkAsync(label + ": HTTP 403 maps to CloudflareError", async () => {
+    let caught = null;
+    try {
+      await callMethod(loaded.extension);
+    } catch (error) {
+      caught = error;
+    }
+    assert(caught, "expected the request to reject with a CloudflareError on HTTP 403");
+    assertEqual(caught.type, "cloudflareError", "error type");
+    assert(caught.resolutionRequest && caught.resolutionRequest.url, "CloudflareError.resolutionRequest missing");
+    return caught.type;
+  });
+}
+
+function fallbackHits(fixture) {
+  const fallback = fixture.handlers.find((handler) => String(handler.name).indexOf("fallback") !== -1);
+  return fallback ? fallback.hits ?? 0 : 0;
+}
+
+function assertNoUnmockedRequests(fixture) {
+  const hits = fallbackHits(fixture);
+  const urls = (fixture.state && fixture.state.fallbackRequests) || [];
+  assertEqual(
+    hits,
+    0,
+    "the extension requested URLs the fixture router does not model: " + JSON.stringify(urls),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// HiperDex
+// ---------------------------------------------------------------------------
+
+export async function verifyHiperDex(bundlePath) {
+  const fixture = createHiperdexHandlers();
+  const runtime = createRuntime({ handlers: fixture.handlers });
+  let loaded = null;
+
+  check("HiperDex: bundle loads and exports the HiperDex const", () => {
+    loaded = loadExtension(bundlePath, runtime);
+    assertEqual(loaded.name, "HiperDex", "exported extension name");
+    return loaded.name;
+  });
+  if (!loaded) return;
+  const ext = loaded.extension;
+
+  await checkAsync("HiperDex: initialise() registers interceptors", async () => {
+    await ext.initialise();
+    assert(runtime.interceptors.length >= 1, "no interceptors registered");
+    return runtime.interceptors.map((entry) => entry.id);
+  });
+
+  const details = await checkAsync("HiperDex: getMangaDetails('solo-leveling')", async () => {
+    const value = await ext.getMangaDetails("solo-leveling");
+    assert(value && value.mangaInfo, "getMangaDetails must return a SourceManga with mangaInfo");
+    return value;
+  });
+
+  if (details) {
+    check("HiperDex: manga details map the tRPC series payload", () => {
+      const info = details.mangaInfo;
+      assertEqual(details.mangaId, "solo-leveling", "mangaId");
+      assertEqual(info.primaryTitle, "Solo Leveling", "primaryTitle");
+      assertIncludes(info.synopsis, "gates opened", "synopsis from series.synopsis");
+      assertEqual(
+        info.thumbnailUrl,
+        HIPERDEX_CDN + "/uploads/series/8123/cover.webp",
+        "thumbnailUrl from coverUrl",
+      );
+      assert(isAbsoluteHttpUrl(info.thumbnailUrl), "thumbnailUrl must be an absolute http(s) URL");
+      assert(
+        /^completed$/i.test(String(info.status ?? "")),
+        "status should normalise 'completed', got " + JSON.stringify(info.status),
+      );
+      assert(Array.isArray(info.tagGroups) && info.tagGroups.length > 0, "tagGroups missing");
+      const tags = info.tagGroups.flatMap((group) => group.tags ?? []);
+      const titles = tags.map((tag) => tag.title);
+      for (const genre of ["Action", "Adventure", "Fantasy"]) {
+        assert(titles.indexOf(genre) !== -1, "missing genre tag " + genre + " in " + JSON.stringify(titles));
+      }
+      assert(
+        tags.every((tag) => typeof tag.id === "string" && tag.id.length > 0),
+        "every Tag.id must be a non-empty string: " + JSON.stringify(tags.map((tag) => tag.id)),
+      );
+      return titles;
+    });
+
+    check("HiperDex: alternativeTitles become secondaryTitles", () => {
+      const secondary = details.mangaInfo.secondaryTitles;
+      assert(Array.isArray(secondary), "secondaryTitles must be an array");
+      assert(
+        secondary.indexOf("Na Honjaman Level Up") !== -1,
+        "expected the API alternativeTitles in secondaryTitles, got " + JSON.stringify(secondary),
+      );
+      return secondary;
+    });
+
+    check("HiperDex: every tRPC request carries the x-cfg-auth key", () => {
+      const apiRequests = runtime.requests.filter((request) => request.url.indexOf(HIPERDEX_API_BASE) === 0);
+      assert(apiRequests.length > 0, "no tRPC requests were recorded");
+      for (const request of apiRequests) {
+        assertEqual(
+          headerValue(request.headers, "x-cfg-auth"),
+          HIPERDEX_API_KEY,
+          "x-cfg-auth header on " + request.url.split("?")[0],
+        );
+      }
+      return apiRequests.length;
+    });
+
+    await checkAsync("HiperDex: null coverUrl does not break getMangaDetails", async () => {
+      const value = await ext.getMangaDetails("no-cover");
+      assert(value && value.mangaInfo, "missing mangaInfo for a series without a cover");
+      assertEqual(typeof value.mangaInfo.thumbnailUrl, "string", "thumbnailUrl must still be a string");
+      assertEqual(value.mangaInfo.primaryTitle, "No Cover Title", "primaryTitle");
+      return value.mangaInfo.thumbnailUrl;
+    });
+
+    const chapters = await checkAsync("HiperDex: getChapters('solo-leveling')", async () => ext.getChapters(details));
+    if (chapters) {
+      check("HiperDex: chapters are newest-first with fractional chapter numbers", () => {
+        assert(
+          Array.isArray(chapters) && chapters.length === 4,
+          "expected 4 chapters from series.chapters, got " + (Array.isArray(chapters) ? chapters.length : typeof chapters),
+        );
+        const numbers = chapters.map((chapter) => chapter.chapNum);
+        assertEqual(JSON.stringify(numbers), JSON.stringify([27.5, 27, 26.5, 1]), "chapNum order (newest first)");
+        assertEqual(
+          JSON.stringify(chapters.map((chapter) => chapter.chapterId)),
+          JSON.stringify(["27.5", "27", "26.5", "1"]),
+          "canonical chapterId is the bare chapter number when it is unique in the series",
+        );
+        for (const chapter of chapters) {
+          assert(Number.isFinite(chapter.chapNum), "chapNum is NaN/undefined for chapterId " + JSON.stringify(chapter.chapterId));
+          assertEqual(chapter.langCode, "en", "langCode for chapter " + chapter.chapNum);
+          assert(
+            typeof chapter.chapterId === "string" && chapter.chapterId.length > 0,
+            "chapterId must be a non-empty string",
+          );
+        }
+        assertEqual(chapters[0].title, "Side Story", "newest chapter title from the API");
+        return numbers;
+      });
+
+      check("HiperDex: chapter publishDate values are real Dates", () => {
+        for (const chapter of chapters) {
+          assert(
+            isRealDate(chapter.publishDate),
+            "publishDate is not a valid Date for chapter " + chapter.chapNum + ": " + JSON.stringify(chapter.publishDate),
+          );
+        }
+        return true;
+      });
+
+      const chapterDetails = await checkAsync(
+        "HiperDex: getChapterDetails(newest chapter)",
+        async () => ext.getChapterDetails(chapters[0]),
+      );
+      if (chapterDetails) {
+        check("HiperDex: chapter pages use webpUrl in reading order", () => {
+          assertEqual(chapterDetails.pages.length, 3, "three pages from reader.chapterPages");
+          const expected = [1, 2, 3].map((order) => HIPERDEX_CDN + "/library/99123/" + order + ".webp");
+          assertEqual(JSON.stringify(chapterDetails.pages), JSON.stringify(expected), "page URL order");
+          for (const page of chapterDetails.pages) assert(isAbsoluteHttpUrl(page), "page must be absolute: " + page);
+          return chapterDetails.pages;
+        });
+        check("HiperDex: reader.chapterPages receives the fractional chapter number", () => {
+          const call = lastCall(fixture.state.calls, "reader.chapterPages");
+          assert(call, "reader.chapterPages was never requested");
+          assertEqual(call.input.chapterNumber, 27.5, "reader.chapterPages input.chapterNumber");
+          assertEqual(call.input.seriesSlug, "solo-leveling", "reader.chapterPages input.seriesSlug");
+          return call.input;
+        });
+      }
+    }
+
+    // Canonical chapterId rule: a duplicate chapter number keeps the ::apiChapterId
+    // disambiguator, every unique number is a bare string.
+    const duplicateDetails = await checkAsync(
+      "HiperDex: getMangaDetails('" + DUPLICATE_SERIES_SLUG + "')",
+      async () => {
+        const value = await ext.getMangaDetails(DUPLICATE_SERIES_SLUG);
+        assert(value && value.mangaInfo, "the duplicate-number series must load");
+        return value;
+      },
+    );
+    if (duplicateDetails) {
+      const duplicateChapters = await checkAsync("HiperDex: getChapters(duplicate-number series)", async () =>
+        ext.getChapters(duplicateDetails),
+      );
+      if (duplicateChapters) {
+        check("HiperDex: duplicate numbers keep ::apiChapterId, unique numbers stay bare", () => {
+          const ids = duplicateChapters.map((chapter) => chapter.chapterId);
+          assertEqual(ids.length, 3, "three readable chapters in the duplicate fixture");
+          assert(ids.indexOf("5::7002") !== -1, "newer chapter 5 must keep its id: " + JSON.stringify(ids));
+          assert(ids.indexOf("5::7001") !== -1, "older chapter 5 must keep its id: " + JSON.stringify(ids));
+          assert(ids.indexOf("4") !== -1, "unique chapter 4 must use the bare number: " + JSON.stringify(ids));
+          assert(ids.indexOf("4::7003") === -1, "unique chapter 4 must not carry an id: " + JSON.stringify(ids));
+          return ids;
+        });
+
+        check("HiperDex: duplicate-number chapters are still newest-first", () => {
+          assertEqual(
+            JSON.stringify(duplicateChapters.map((chapter) => chapter.chapNum)),
+            JSON.stringify([5, 5, 4]),
+            "chapNum order in the duplicate series",
+          );
+          return true;
+        });
+
+        await checkAsync("HiperDex: getChapterDetails(duplicate chapter 5::7002)", async () => {
+          const target = duplicateChapters.find((chapter) => chapter.chapterId === "5::7002");
+          assert(target, "no 5::7002 chapter in the duplicate series");
+          const value = await ext.getChapterDetails(target);
+          assert(value && Array.isArray(value.pages) && value.pages.length > 0, "duplicate chapter produced no pages");
+          const call = lastCall(fixture.state.calls, "reader.chapterPages");
+          assert(call, "reader.chapterPages was never requested");
+          assertEqual(call.input.chapterNumber, 5, "reader.chapterPages chapterNumber");
+          assertEqual(call.input.chapterId, 7002, "reader.chapterPages chapterId from the ::id form");
+          return call.input;
+        });
+      }
+    }
+
+    // 0.8-era library chapterIds (every form observed in the user's .pas5 backup).
+    const legacyChapterIds = [
+      { raw: "chapter-27", expected: 27 },
+      { raw: "solo-leveling/chapter-27", expected: 27 },
+      { raw: "solo-leveling/27", expected: 27 },
+      { raw: "27", expected: 27 },
+      { raw: "https://hiperdex.top/manga/solo-leveling/27", expected: 27 },
+      { raw: "solo-leveling/chapter-3-2", expected: 3.2 },
+    ];
+    for (const form of legacyChapterIds) {
+      await checkAsync("HiperDex: getChapterDetails decodes legacy chapterId " + JSON.stringify(form.raw), async () => {
+        // chapNum deliberately disagrees: the decoded legacy chapterId must win.
+        const target = { ...chapters[0], chapterId: form.raw, chapNum: 123.4 };
+        const value = await ext.getChapterDetails(target);
+        assert(value && Array.isArray(value.pages) && value.pages.length > 0, "legacy chapterId produced no pages");
+        const call = lastCall(fixture.state.calls, "reader.chapterPages");
+        assert(call, "reader.chapterPages was never requested");
+        assertEqual(call.input.chapterNumber, form.expected, "chapterNumber decoded from " + form.raw);
+        return { expected: form.expected, pages: value.pages.length };
+      });
+    }
+
+    await checkAsync(
+      "HiperDex: getChapterDetails falls back to chapter.chapNum when the legacy chapterId cannot be decoded",
+      async () => {
+        const target = { ...chapters[0], chapterId: "solo-leveling/chapter-special", chapNum: 27.5 };
+        const value = await ext.getChapterDetails(target);
+        assertEqual(value.pages.length, 3, "pages for chapter 27.5 from chapter.chapNum");
+        const call = lastCall(fixture.state.calls, "reader.chapterPages");
+        assert(call, "reader.chapterPages was never requested");
+        assertEqual(call.input.chapterNumber, 27.5, "chapterNumber must come from chapter.chapNum");
+        return call.input;
+      },
+    );
+
+    await checkAsync("HiperDex: getChapterDetails without a usable number throws an informative error", async () => {
+      let caught = null;
+      try {
+        await ext.getChapterDetails({ ...chapters[0], chapterId: "solo-leveling/chapter-special", chapNum: Number.NaN });
+      } catch (error) {
+        caught = error;
+      }
+      assert(caught, "expected an error for a chapterId without a usable number");
+      assert(caught.name !== "TypeError", "must not crash with a TypeError, got " + caught.name);
+      assertIncludes(String(caught.message), "chapter-special", "error must name the chapterId");
+      assertIncludes(String(caught.message), "solo-leveling", "error must name the mangaId");
+      return caught.message;
+    });
+
+    await checkAsync("HiperDex: canonical number::apiChapterId ids still decode", async () => {
+      const target = { ...chapters[0], chapterId: "27.5::99123", chapNum: 27.5 };
+      const value = await ext.getChapterDetails(target);
+      assertEqual(value.pages.length, 3, "fractional chapter pages");
+      const call = lastCall(fixture.state.calls, "reader.chapterPages");
+      assert(call, "reader.chapterPages was never requested");
+      assertEqual(call.input.chapterNumber, 27.5, "chapterNumber");
+      assertEqual(call.input.chapterId, 99123, "apiChapterId");
+      return call.input;
+    });
+
+  }
+
+  await assertDiscoverSections(ext, "HiperDex");
+  await assertHiperDexScrollMore(ext);
+
+  const form = await checkAsync("HiperDex: getAdvancedSearchForm()", async () => {
+    const value = await ext.getAdvancedSearchForm({ title: "", metadata: undefined });
+    assert(value && typeof value.getSections === "function", "form must expose getSections()");
+    return value;
+  });
+  if (form) {
+    check("HiperDex: search form exposes genres from search.genres()", () => {
+      const sections = form.getSections();
+      assert(Array.isArray(sections) && sections.length > 0, "form has no sections");
+      const serialized = JSON.stringify(sections);
+      assertIncludes(serialized, "\u0022Action\u0022", "genre option label Action");
+      assertIncludes(serialized, "\u0022Fantasy\u0022", "genre option label Fantasy");
+      const row = findSelectRow(sections, "Action");
+      assert(row, "no SelectRow containing a 'Action' option in the advanced search form");
+      return row.option;
+    });
+
+    await checkAsync("HiperDex: genre selection round-trips into search.query filters", async () => {
+      const sections = form.getSections();
+      const row = findSelectRow(sections, "Action");
+      if (!row) throw new Error("no SelectRow containing an 'Action' genre option");
+      const selector = runtime.Application.SelectorRegistry.selector(row.params.onValueChange);
+      await selector([row.option.id]);
+      const metadata = form.getSearchQueryMetadata();
+      const result = await ext.getSearchResults({ title: "", metadata }, undefined, undefined);
+      assert(result && Array.isArray(result.items), "getSearchResults must return { items }");
+      const call = lastCall(fixture.state.calls, "search.query");
+      assert(call, "search.query was never requested");
+      const genres = call.input && call.input.filters ? call.input.filters.genres : undefined;
+      assert(Array.isArray(genres) && genres.length > 0, "search.query input.filters.genres missing: " + JSON.stringify(call.input));
+      assert(
+        genres.indexOf("Action") !== -1,
+        "filters.genres must carry the genre NAME 'Action' (contract 2.6), got " + JSON.stringify(genres),
+      );
+      return { metadata, genres };
+    });
+  }
+
+  const search = await checkAsync("HiperDex: getSearchResults({ title: 'solo' })", async () =>
+    ext.getSearchResults({ title: "solo" }, undefined, undefined),
+  );
+  if (search) {
+    check("HiperDex: search results are valid SearchResultItems", () => {
+      assert(search.items.length >= 2, "expected at least 2 search items, got " + search.items.length);
+      assertSearchItems(search.items);
+      assert(
+        search.items.some((item) => item.mangaId === "solo-leveling"),
+        "solo-leveling missing from search hits: " + JSON.stringify(search.items.map((item) => item.mangaId)),
+      );
+      const call = lastCall(fixture.state.calls, "search.query");
+      assert(call, "search.query was never requested");
+      assertEqual(call.input.q, "solo", "search.query input.q");
+      return search.items.map((item) => item.mangaId);
+    });
+  }
+
+  check("HiperDex: only documented tRPC procedures were requested", () => {
+    assertEqual(
+      JSON.stringify(fixture.state.unknownProcedures),
+      "[]",
+      "unmodelled tRPC procedures were requested",
+    );
+    return true;
+  });
+
+  await assertCloudflareError(bundlePath, "HiperDex", (extension) => extension.getMangaDetails("solo-leveling")).catch(
+    () => undefined,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// MadaraDex
+// ---------------------------------------------------------------------------
+
+export async function verifyMadaraDex(bundlePath) {
+  const fixture = createMadaraDexHandlers();
+  const runtime = createRuntime({ handlers: fixture.handlers });
+  let loaded = null;
+
+  check("MadaraDex: bundle loads and exports the MadaraDex const", () => {
+    loaded = loadExtension(bundlePath, runtime);
+    assertEqual(loaded.name, "MadaraDex", "exported extension name");
+    return loaded.name;
+  });
+  if (!loaded) return;
+  const ext = loaded.extension;
+
+  await checkAsync("MadaraDex: initialise() registers interceptors", async () => {
+    await ext.initialise();
+    assert(runtime.interceptors.length >= 1, "no interceptors registered");
+    return runtime.interceptors.map((entry) => entry.id);
+  });
+
+  const details = await checkAsync("MadaraDex: getMangaDetails('wireless-onahole')", async () => {
+    const value = await ext.getMangaDetails("wireless-onahole");
+    assert(value && value.mangaInfo, "getMangaDetails must return a SourceManga with mangaInfo");
+    return value;
+  });
+
+  if (details) {
+    check("MadaraDex: manga details map the live detail page", () => {
+      const info = details.mangaInfo;
+      assertEqual(details.mangaId, "wireless-onahole", "mangaId must be the /title/<slug>/ slug");
+      assertEqual(info.primaryTitle, "Wireless Onahole", "primaryTitle from #mdxr-series-title");
+      assertIncludes(info.synopsis, "onahole", "synopsis from #mdxr-summary-text");
+      assertEqual(
+        info.thumbnailUrl,
+        MADARADEX_DOMAIN + "/wp-content/uploads/391.webp",
+        "thumbnailUrl from .mdxr-series-cover img",
+      );
+      assert(isAbsoluteHttpUrl(info.thumbnailUrl), "thumbnailUrl must be absolute");
+      assert(
+        /^ongoing$/i.test(String(info.status ?? "")),
+        "status from [data-series-status='on-going'] should be Ongoing, got " + JSON.stringify(info.status),
+      );
+      const author = String(info.author ?? "");
+      assert(author.indexOf("HARU") !== -1, "author should include HARU, got " + JSON.stringify(author));
+      assert(author.indexOf("Kestrel orc") !== -1, "author should include the second author Kestrel orc, got " + JSON.stringify(author));
+      assertIncludes(String(info.artist ?? ""), "Ottugi", "artist");
+      const tags = (info.tagGroups ?? []).flatMap((group) => group.tags ?? []);
+      const titles = tags.map((tag) => tag.title);
+      for (const genre of MADARADEX_GENRES) {
+        assert(titles.indexOf(genre) !== -1, "missing genre " + genre + " in " + JSON.stringify(titles));
+      }
+      assert(
+        tags.every((tag) => typeof tag.id === "string" && tag.id.length > 0),
+        "every Tag.id must be non-empty",
+      );
+      return { title: info.primaryTitle, genres: titles };
+    });
+
+    const chapters = await checkAsync("MadaraDex: getChapters(details)", async () => ext.getChapters(details));
+    if (chapters) {
+      check("MadaraDex: chapters are newest-first from the live detail page", () => {
+        assert(
+          Array.isArray(chapters) && chapters.length >= 80,
+          "expected at least the 80 server-rendered chapters, got " +
+            (Array.isArray(chapters) ? chapters.length : typeof chapters),
+        );
+        assertEqual(chapters[0].chapNum, 129, "newest chapter is 129");
+        for (let index = 1; index < chapters.length; index += 1) {
+          assert(
+            chapters[index].chapNum <= chapters[index - 1].chapNum,
+            "chapters must be newest-first at index " +
+              index +
+              " (" +
+              chapters[index - 1].chapNum +
+              " -> " +
+              chapters[index].chapNum +
+              ")",
+          );
+        }
+        for (const chapter of chapters) {
+          assert(Number.isFinite(chapter.chapNum), "chapNum is NaN/undefined for chapterId " + JSON.stringify(chapter.chapterId));
+          assertEqual(chapter.langCode, "en", "langCode for chapter " + chapter.chapNum);
+          assert(typeof chapter.chapterId === "string" && chapter.chapterId.length > 0, "chapterId must be a non-empty string");
+        }
+        assert(chapters.some((chapter) => chapter.chapNum === 125.5), "fractional chapter 125.5 is missing");
+        assert(chapters.some((chapter) => chapter.chapNum === 51), "last server-rendered chapter (51) is missing");
+        const ids = chapters.map((chapter) => chapter.chapterId);
+        assertEqual(new Set(ids).size, ids.length, "duplicate chapterIds in the chapter list");
+        return { count: chapters.length, first: chapters[0].chapNum };
+      });
+
+      check("MadaraDex: chapter dates are real Dates (relative and absolute formats)", () => {
+        for (const chapter of chapters) {
+          assert(
+            isRealDate(chapter.publishDate),
+            "publishDate is not a valid Date for chapter " +
+              chapter.chapNum +
+              " (source text uses '1 day ago' and 'November 21, 2026'): " +
+              JSON.stringify(chapter.publishDate),
+          );
+        }
+        return true;
+      });
+
+      const ajaxRequests = runtime.requests.filter((request) => /\/ajax\/chapters/.test(request.url));
+      if (ajaxRequests.length > 0) {
+        check("MadaraDex: chapter AJAX pagination uses the theme endpoint", () => {
+          for (const request of ajaxRequests) {
+            const url = new URL(request.url);
+            assertEqual(
+              url.origin + url.pathname.replace(/\/+$/, ""),
+              MADARADEX_DOMAIN + "/title/" + MADARADEX_SLUG + "/ajax/chapters",
+              "chapter AJAX URL",
+            );
+            assert(
+              url.searchParams.has("mdxr_chapter_page"),
+              "chapter AJAX must send mdxr_chapter_page, got " + request.url,
+            );
+          }
+          const requestedPages = fixture.state.ajaxPages.map(String);
+          assert(
+            requestedPages.indexOf("2") !== -1,
+            "the extension never requested AJAX page 2, so older chapters are missing. Requested pages: " +
+              JSON.stringify(requestedPages),
+          );
+          return requestedPages;
+        });
+
+        check("MadaraDex: AJAX pages are merged without duplicates", () => {
+          assert(
+            chapters.length >= 120,
+            "expected the 80 rendered chapters plus the older AJAX page, got " + chapters.length,
+          );
+          assert(
+            chapters.some((chapter) => chapter.chapNum === 2),
+            "older AJAX-page chapters (e.g. chapter 2) are missing from the merged list",
+          );
+          return chapters.length;
+        });
+      } else {
+        check("MadaraDex: falls back to the server-rendered chapter list", () => {
+          assertEqual(chapters.length, 80, "server-rendered chapter count");
+          assertEqual(chapters[0].chapNum, 129, "newest chapter");
+          assertEqual(chapters[chapters.length - 1].chapNum, 51, "oldest visible chapter");
+          return true;
+        });
+      }
+
+      const chapterDetails = await checkAsync("MadaraDex: getChapterDetails(newest chapter)", async () =>
+        ext.getChapterDetails(chapters[0]),
+      );
+      if (chapterDetails) {
+        check("MadaraDex: chapter pages are data-mdx-protected-src in document order", () => {
+          assertEqual(chapterDetails.pages.length, 14, "14 protected page images on the captured chapter page");
+          assertEqual(JSON.stringify(chapterDetails.pages), JSON.stringify(MADARADEX_PAGES), "page URLs and order");
+          for (const page of chapterDetails.pages) assert(isAbsoluteHttpUrl(page), "page must be absolute: " + page);
+          return chapterDetails.pages.length;
+        });
+
+        check("MadaraDex: chapter request preserves the source href tail (chapter129)", () => {
+          const chapterRequests = runtime.requests.filter((request) => /\/title\/[^/]+\/chapter/.test(request.url));
+          assert(chapterRequests.length > 0, "no chapter page request was recorded");
+          const request = chapterRequests[chapterRequests.length - 1];
+          const pathname = new URL(request.url).pathname;
+          assert(
+            /\/chapter129\/?$/.test(pathname),
+            "getChapterDetails must request the captured href tail verbatim (.../chapter129/), got " + request.url,
+          );
+          return request.url;
+        });
+      }
+    }
+  }
+
+  // --- Legacy numeric WordPress post ids stored by 0.8-era extensions. ---
+  const numericDetails = await checkAsync(
+    "MadaraDex: getMangaDetails(legacy numeric mangaId " + MADARADEX_POST_ID + ")",
+    async () => {
+      const value = await ext.getMangaDetails(MADARADEX_POST_ID);
+      assert(value && value.mangaInfo, "getMangaDetails must return a SourceManga");
+      return value;
+    },
+  );
+  if (numericDetails) {
+    check("MadaraDex: numeric mangaId resolves to the slug but stays numeric in SourceManga", () => {
+      assertEqual(numericDetails.mangaId, MADARADEX_POST_ID, "SourceManga.mangaId must stay the stored numeric id");
+      assertEqual(numericDetails.mangaInfo.primaryTitle, "Wireless Onahole", "title from the resolved detail page");
+      assertEqual(
+        numericDetails.mangaInfo.shareUrl,
+        MADARADEX_DOMAIN + "/title/" + MADARADEX_SLUG + "/",
+        "shareUrl must use the resolved slug",
+      );
+      const resolutionRequests = fixture.state.legacyRequests.filter(
+        (url) => url.indexOf("p=" + MADARADEX_POST_ID) !== -1,
+      );
+      assertEqual(
+        resolutionRequests.length,
+        1,
+        "expected exactly one /?p=<id> resolution request, got " + JSON.stringify(fixture.state.legacyRequests),
+      );
+      return { mangaId: numericDetails.mangaId, resolutionRequests: resolutionRequests.length };
+    });
+
+    await checkAsync("MadaraDex: a second numeric-id call uses the instance cache (no extra request)", async () => {
+      const before = fixture.state.legacyRequests.length;
+      const value = await ext.getMangaDetails(MADARADEX_POST_ID);
+      assertEqual(value.mangaId, MADARADEX_POST_ID, "mangaId on the cached call");
+      assertEqual(fixture.state.legacyRequests.length, before, "the cache must avoid another /?p=<id> request");
+      const stateCache = runtime.state.get("MadaraDex:legacyMangaIds");
+      assert(
+        stateCache && stateCache[MADARADEX_POST_ID] === MADARADEX_SLUG,
+        "Application state must cache id -> slug, got " + JSON.stringify(stateCache),
+      );
+      return true;
+    });
+
+    await checkAsync("MadaraDex: a fresh extension instance reuses the Application-state cache", async () => {
+      const before = fixture.state.legacyRequests.length;
+      const second = loadExtension(bundlePath, runtime);
+      await second.extension.initialise();
+      const value = await second.extension.getMangaDetails(MADARADEX_POST_ID);
+      assertEqual(value.mangaId, MADARADEX_POST_ID, "mangaId on the state-cached call");
+      assertEqual(
+        fixture.state.legacyRequests.length,
+        before,
+        "Application state must avoid another /?p=<id> request after a restart",
+      );
+      return true;
+    });
+
+    const numericChapters = await checkAsync(
+      "MadaraDex: getChapters with the numeric id reads the resolved slug",
+      async () => ext.getChapters(numericDetails),
+    );
+    if (numericChapters) {
+      check("MadaraDex: numeric-id chapters keep the numeric SourceManga id and use the slug", () => {
+        assert(numericChapters.length >= 80, "chapter list from the resolved detail page");
+        assertEqual(numericChapters[0].sourceManga.mangaId, MADARADEX_POST_ID, "chapter sourceManga.mangaId");
+        const urls = runtime.requests.map((request) => request.url);
+        assert(
+          urls.some((url) => url.indexOf("/title/" + MADARADEX_SLUG + "/") !== -1),
+          "chapter requests must use the resolved slug",
+        );
+        assert(
+          !urls.some((url) => url.indexOf("/title/" + MADARADEX_POST_ID + "/") !== -1),
+          "no request may target /title/<numeric id>/",
+        );
+        return numericChapters[0].sourceManga.mangaId;
+      });
+
+      const numericChapterDetails = await checkAsync(
+        "MadaraDex: getChapterDetails with the numeric id reads the slug chapter page",
+        async () => ext.getChapterDetails(numericChapters[0]),
+      );
+      if (numericChapterDetails) {
+        check("MadaraDex: numeric-id ChapterDetails stays numeric and the pages load", () => {
+          assertEqual(numericChapterDetails.mangaId, MADARADEX_POST_ID, "ChapterDetails.mangaId");
+          assertEqual(numericChapterDetails.pages.length, 14, "pages from the resolved chapter page");
+          const chapterRequests = runtime.requests.filter(
+            (request) => request.url.indexOf("/title/" + MADARADEX_SLUG + "/chapter") !== -1,
+          );
+          assert(chapterRequests.length > 0, "no resolved-slug chapter page request was recorded");
+          return { mangaId: numericChapterDetails.mangaId, pages: numericChapterDetails.pages.length };
+        });
+      }
+    }
+
+    await checkAsync("MadaraDex: slug mangaId behaviour is unchanged and makes no resolution request", async () => {
+      const before = fixture.state.legacyRequests.length;
+      const value = await ext.getMangaDetails(MADARADEX_SLUG);
+      assertEqual(value.mangaId, MADARADEX_SLUG, "slug input must keep returning the slug");
+      assertEqual(fixture.state.legacyRequests.length, before, "slug input must not trigger /?p=<id>");
+      return value.mangaId;
+    });
+
+    await checkAsync(
+      "MadaraDex: slug falls back to canonical/og:url when the response URL is the ?p= URL",
+      async () => {
+        const value = await ext.getMangaDetails(MADARADEX_HTML_CANONICAL_POST_ID);
+        assertEqual(value.mangaId, MADARADEX_HTML_CANONICAL_POST_ID, "mangaId stays the stored numeric id");
+        assertEqual(value.mangaInfo.primaryTitle, "Wireless Onahole", "detail page parsed after the slug fallback");
+        const stateCache = runtime.state.get("MadaraDex:legacyMangaIds");
+        assert(
+          stateCache && stateCache[MADARADEX_HTML_CANONICAL_POST_ID] === MADARADEX_SLUG,
+          "canonical-derived slug must be cached, got " + JSON.stringify(stateCache),
+        );
+        return true;
+      },
+    );
+
+    await checkAsync("MadaraDex: unresolvable numeric id reports the id and the URL", async () => {
+      const unknownId = "999999";
+      let caught = null;
+      try {
+        await ext.getMangaDetails(unknownId);
+      } catch (error) {
+        caught = error;
+      }
+      assert(caught, "expected getMangaDetails to reject for an unresolvable numeric id");
+      assert(caught.name !== "TypeError", "must not crash with a TypeError, got " + caught.name);
+      assertIncludes(String(caught.message), unknownId, "error must name the numeric id");
+      assertIncludes(String(caught.message), "?p=" + unknownId, "error must include the resolution URL");
+      return caught.message;
+    });
+
+    await checkAsync("MadaraDex: a page without a slug hint reports a clear resolution error", async () => {
+      let caught = null;
+      try {
+        await ext.getMangaDetails(MADARADEX_NO_SLUG_POST_ID);
+      } catch (error) {
+        caught = error;
+      }
+      assert(caught, "expected getMangaDetails to reject when the page exposes no slug");
+      assert(caught.name !== "TypeError", "must not crash with a TypeError, got " + caught.name);
+      assertIncludes(String(caught.message), MADARADEX_NO_SLUG_POST_ID, "error must name the numeric id");
+      assertIncludes(String(caught.message), "?p=" + MADARADEX_NO_SLUG_POST_ID, "error must include the resolution URL");
+      return caught.message;
+    });
+  }
+
+  const search = await checkAsync("MadaraDex: getSearchResults({ title: 'secret' })", async () =>
+    ext.getSearchResults({ title: "secret" }, undefined, undefined),
+  );
+  if (search) {
+    check("MadaraDex: search results parse article.mdxr-card", () => {
+      assertEqual(search.items.length, 24, "24 cards on the captured search page");
+      assertSearchItems(search.items);
+      assert(
+        search.items.some((item) => item.mangaId === "holy-slave"),
+        "the first captured search result (holy-slave) is missing: " + JSON.stringify(search.items.map((item) => item.mangaId)),
+      );
+      const request = runtime.requests.find((candidate) => /[?&]s=secret/.test(candidate.url));
+      assert(request, "no search request containing s=secret was recorded");
+      assertIncludes(String(request.url), "post_type=wp-manga", "search request must target wp-manga posts");
+      return search.items.map((item) => item.mangaId);
+    });
+  }
+
+  await assertAdvancedSearchFormRoundTrip(ext, runtime, "MadaraDex", /genre/i);
+
+  await assertDiscoverSections(ext, "MadaraDex");
+  await assertMadaraDexScrollMore(ext, runtime);
+
+  check("MadaraDex: all requests matched a modelled fixture route", () => {
+    assertNoUnmockedRequests(fixture);
+    return true;
+  });
+
+  await assertCloudflareError(bundlePath, "MadaraDex", (extension) => extension.getMangaDetails("wireless-onahole"));
+
+  // Image protection: when the guarded CDN refuses the page image (403), the extension must throw
+  // CloudflareError so the app can open the chapter page web view (recon dossier MADARADEX section).
+  const cdnFixture = createMadaraDexHandlers();
+  const cdnRuntime = createRuntime({
+    handlers: [
+      {
+        name: "cdn-403",
+        match: (req) => req.url.indexOf("https://cdn.madaradex.org/") === 0,
+        status: 403,
+        headers: { "Content-Type": "text/html" },
+        body: "<html><body>cdn blocked</body></html>",
+      },
+      ...cdnFixture.handlers,
+    ],
+  });
+  let cdnLoaded = null;
+  try {
+    cdnLoaded = loadExtension(bundlePath, cdnRuntime);
+    await cdnLoaded.extension.initialise();
+  } catch {
+    cdnLoaded = null;
+  }
+  if (cdnLoaded) {
+    await checkAsync("MadaraDex: guarded CDN image 403 maps to CloudflareError", async () => {
+      const loadedDetails = await cdnLoaded.extension.getMangaDetails("wireless-onahole");
+      const loadedChapters = await cdnLoaded.extension.getChapters(loadedDetails);
+      let caught = null;
+      try {
+        await cdnLoaded.extension.getChapterDetails(loadedChapters[0]);
+      } catch (error) {
+        caught = error;
+      }
+      assert(caught, "expected getChapterDetails to reject when the guarded CDN returns 403");
+      assertEqual(caught.type, "cloudflareError", "error type");
+      assert(caught.resolutionRequest && caught.resolutionRequest.url, "CloudflareError.resolutionRequest missing");
+      return caught.message;
+    });
+  }
+
+}
+
+// ---------------------------------------------------------------------------
+// WebtoonXYZ
+// ---------------------------------------------------------------------------
+
+export async function verifyWebtoonXYZ(bundlePath) {
+  const fixture = createWebtoonXYZHandlers();
+  const runtime = createRuntime({ handlers: fixture.handlers });
+  let loaded = null;
+
+  check("WebtoonXYZ: bundle loads and exports the WebtoonXYZ const", () => {
+    loaded = loadExtension(bundlePath, runtime);
+    assertEqual(loaded.name, "WebtoonXYZ", "exported extension name");
+    return loaded.name;
+  });
+  if (!loaded) return;
+  const ext = loaded.extension;
+
+  await checkAsync("WebtoonXYZ: initialise() registers interceptors", async () => {
+    await ext.initialise();
+    assert(runtime.interceptors.length >= 1, "no interceptors registered");
+    return runtime.interceptors.map((entry) => entry.id);
+  });
+
+  const details = await checkAsync("WebtoonXYZ: getMangaDetails('11732')", async () => {
+    const value = await ext.getMangaDetails("11732");
+    assert(value && value.mangaInfo, "getMangaDetails must return a SourceManga with mangaInfo");
+    return value;
+  });
+
+  if (details) {
+    check("WebtoonXYZ: manga details map the archived detail page", () => {
+      const info = details.mangaInfo;
+      assertEqual(info.primaryTitle, "Relationship Reversal", "primaryTitle from div.post-title h1");
+      assertIncludes(info.synopsis, "arrogant female senior", "synopsis from div.description-summary");
+      assertEqual(
+        info.thumbnailUrl,
+        WEBTOON_DOMAIN + "/wp-content/uploads/2024/03/Relationship-Reversal-193x278.jpg",
+        "thumbnailUrl must come from img[data-src], not the dflazy placeholder",
+      );
+      assert(isAbsoluteHttpUrl(info.thumbnailUrl), "thumbnailUrl must be absolute");
+      assert(
+        /^ongoing$/i.test(String(info.status ?? "")),
+        "status from the last div.post-content_item ('OnGoing') should be Ongoing, got " + JSON.stringify(info.status),
+      );
+      const tags = (info.tagGroups ?? []).flatMap((group) => group.tags ?? []);
+      const titles = tags.map((tag) => tag.title);
+      for (const genre of ["Drama", "Mature", "Romance"]) {
+        assert(titles.indexOf(genre) !== -1, "missing genre " + genre + " in " + JSON.stringify(titles));
+      }
+      assert(tags.every((tag) => typeof tag.id === "string" && tag.id.length > 0), "every Tag.id must be non-empty");
+      return { title: info.primaryTitle, genres: titles };
+    });
+
+    const chapters = await checkAsync("WebtoonXYZ: getChapters(details)", async () => ext.getChapters(details));
+    if (chapters) {
+      check("WebtoonXYZ: chapters are newest-first with valid fields", () => {
+        assertEqual(chapters.length, 72, "72 chapters on the captured detail page");
+        const numbers = chapters.map((chapter) => chapter.chapNum);
+        assertEqual(numbers[0], 72, "newest chapter 72");
+        assertEqual(numbers[numbers.length - 1], 1, "oldest chapter 1");
+        for (let index = 1; index < numbers.length; index += 1) {
+          assert(numbers[index] <= numbers[index - 1], "chapters must be newest-first at index " + index);
+        }
+        for (const chapter of chapters) {
+          assert(Number.isFinite(chapter.chapNum), "chapNum is NaN/undefined for chapterId " + JSON.stringify(chapter.chapterId));
+          assertEqual(chapter.langCode, "en", "langCode for chapter " + chapter.chapNum);
+          assert(typeof chapter.chapterId === "string" && chapter.chapterId.length > 0, "chapterId must be a non-empty string");
+        }
+        const ids = chapters.map((chapter) => chapter.chapterId);
+        assertEqual(new Set(ids).size, ids.length, "duplicate chapterIds in the chapter list");
+        return numbers;
+      });
+
+      check("WebtoonXYZ: chapter dates are real Dates", () => {
+        for (const chapter of chapters) {
+          assert(
+            isRealDate(chapter.publishDate),
+            "publishDate is not a valid Date for chapter " + chapter.chapNum + ": " + JSON.stringify(chapter.publishDate),
+          );
+        }
+        return true;
+      });
+
+      const ajaxRequests = runtime.requests.filter((request) => /\/ajax\/chapters/.test(request.url));
+      if (ajaxRequests.length > 0) {
+        check("WebtoonXYZ: chapter list uses POST /read/<slug>/ajax/chapters (endpoint=1)", () => {
+          for (const request of ajaxRequests) {
+            assertEqual(request.method, "POST", "chapter AJAX must be a POST");
+            const pathname = new URL(request.url).pathname.replace(/\/+$/, "");
+            assertEqual(pathname, "/read/" + WEBTOON_SLUG + "/ajax/chapters", "chapter AJAX path");
+          }
+          return ajaxRequests.length;
+        });
+      } else {
+        check("WebtoonXYZ: falls back to the server-rendered chapter list", () => {
+          assertEqual(chapters.length, 72, "server-rendered chapter count");
+          return true;
+        });
+      }
+
+      const chapterDetails = await checkAsync("WebtoonXYZ: getChapterDetails(newest chapter)", async () =>
+        ext.getChapterDetails(chapters[0]),
+      );
+      if (chapterDetails) {
+        check("WebtoonXYZ: chapter pages come from data-src, whitespace trimmed", () => {
+          assertEqual(chapterDetails.pages.length, 10, "10 div.page-break > img on the captured chapter page");
+          assertEqual(JSON.stringify(chapterDetails.pages), JSON.stringify(WEBTOON_PAGES), "page URLs and order");
+          for (const page of chapterDetails.pages) {
+            assert(!/^\s|\s$/.test(page), "page URL must be trimmed, got " + JSON.stringify(page));
+            assert(isAbsoluteHttpUrl(page), "page must be absolute: " + page);
+          }
+          return chapterDetails.pages.length;
+        });
+
+        check("WebtoonXYZ: chapter page URL keeps the /read/<slug>/<chapterId>/ shape", () => {
+          const chapterRequests = runtime.requests.filter((request) => /\/read\/[^/]+\/chapter/.test(request.url));
+          assert(chapterRequests.length > 0, "no chapter page request was recorded");
+          const request = chapterRequests[chapterRequests.length - 1];
+          const pathname = new URL(request.url).pathname.replace(/\/+$/, "");
+          assertEqual(pathname, "/read/" + WEBTOON_SLUG + "/chapter-72", "chapter page URL");
+          return request.url;
+        });
+      }
+    }
+  }
+
+  const search = await checkAsync("WebtoonXYZ: getSearchResults({ title: 'secret' })", async () =>
+    ext.getSearchResults({ title: "secret" }, undefined, undefined),
+  );
+  if (search) {
+    check("WebtoonXYZ: search results parse div.c-tabs-item__content", () => {
+      assertEqual(search.items.length, 20, "20 search cards on the captured search page");
+      assertSearchItems(search.items);
+      const first = search.items.find((item) => String(item.title).indexOf("Wandering Knight") !== -1);
+      assert(first, "the first captured search result (Wandering Knight) is missing");
+      assertEqual(
+        first.imageUrl,
+        WEBTOON_SEARCH_FIRST_IMAGE,
+        "search image must come from img[data-src], not the dflazy placeholder",
+      );
+      const request = runtime.requests.find((candidate) => /[?&]s=secret/.test(candidate.url));
+      assert(request, "no search request containing s=secret was recorded");
+      assertIncludes(String(request.url), "post_type=wp-manga", "search request must target wp-manga posts");
+      return search.items.map((item) => item.mangaId);
+    });
+  }
+
+  await assertAdvancedSearchFormRoundTrip(ext, runtime, "WebtoonXYZ", /webtoon-genre\/action/);
+
+  await assertDiscoverSections(ext, "WebtoonXYZ");
+  await assertWebtoonScrollMore(ext, runtime);
+
+  check("WebtoonXYZ: all requests matched a modelled fixture route", () => {
+    assertNoUnmockedRequests(fixture);
+    return true;
+  });
+
+  await assertCloudflareError(bundlePath, "WebtoonXYZ", (extension) => extension.getMangaDetails("11732"));
+}

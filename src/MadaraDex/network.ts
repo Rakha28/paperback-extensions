@@ -11,6 +11,7 @@ import {
 import * as cheerio from "cheerio";
 import type { CheerioAPI } from "cheerio";
 import { DOMAIN, IMAGE_AUTH_COOKIE, LAST_CHAPTER_URL_STATE_KEY } from "./models";
+import { slugFromTitleUrl } from "./parsers";
 
 /** Host that serves the (Turnstile-gated) chapter images. */
 export const CDN_HOST = "cdn.madaradex.org";
@@ -115,6 +116,46 @@ export async function requestHtmlOrUndefined(url: string): Promise<CheerioAPI | 
   if (result.response.status === 404) return undefined;
   assertSuccess(result, url);
   return cheerio.load(result.text);
+}
+
+/** A parsed page plus the raw response (whose `url` is the final URL after redirects). */
+export type HtmlDocument = {
+  $: CheerioAPI;
+  response: Response;
+};
+
+/** GET `url` and return both the parsed document and the response that carried it. */
+export async function requestHtmlDocument(url: string): Promise<HtmlDocument> {
+  const result = await schedule({ url, method: "GET" });
+  assertSuccess(result, url);
+  return { $: cheerio.load(result.text), response: result.response };
+}
+
+/**
+ * Slug of the title page a legacy `/?p=<id>` request landed on.
+ *
+ * The 0.9 `Response` carries the final URL after the site's 301, so that is used
+ * first. Older app builds may report the requested URL instead, so the document head
+ * is inspected next (canonical link, og:url) and finally the page's own title links.
+ */
+export function slugFromResolvedPage(document: HtmlDocument): string {
+  const fromResponseUrl = slugFromTitleUrl(document.response.url);
+  if (fromResponseUrl) return fromResponseUrl;
+
+  for (const selector of ['link[rel="canonical"]', 'meta[property="og:url"]']) {
+    const element = document.$(selector).first();
+    const value = selector.startsWith("link") ? element.attr("href") : element.attr("content");
+    const slug = slugFromTitleUrl(value ?? "");
+    if (slug) return slug;
+  }
+
+  // Last resort: the first real /title/<slug>/ permalink in the markup (breadcrumbs,
+  // "back to series" links, ...). The ?p= shortlink itself never matches this pattern.
+  for (const element of document.$('a[href*="/title/"]').toArray()) {
+    const slug = slugFromTitleUrl(document.$(element).attr("href") ?? "");
+    if (slug) return slug;
+  }
+  return "";
 }
 
 /** How the image CDN answered an unauthenticated/authenticated image request. */

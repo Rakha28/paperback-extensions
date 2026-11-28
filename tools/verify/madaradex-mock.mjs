@@ -1,0 +1,280 @@
+// Fixture router for the current MadaraDex (custom "mdxr" WordPress theme).
+//
+// Ground truth for URLs/markup: .recon/dossier/MADARADEX.md and the live captures in
+// .recon/live/madaradex_*.html (copied into tools/verify/fixtures/). No extension source
+// was read to build this router.
+//
+// Routed endpoints:
+//   GET  https://madaradex.org/                                  -> captured home page
+//   GET  https://madaradex.org/?s=<q>&post_type=wp-manga         -> captured search page
+//   GET  https://madaradex.org/all/?...                          -> captured /all/ listing
+//   GET  https://madaradex.org/title/<slug>/                     -> captured detail page
+//   GET  https://madaradex.org/title/<slug>/chapter-<n>/         -> captured chapter page
+//   POST https://madaradex.org/title/<slug>/ajax/chapters/?mdxr_chapter_page=<n>
+//        page 1 = the 80 server-rendered chapter rows from the live detail page,
+//        page 2 = the older chapters (50..1) that the capture does not contain,
+//        page 3+ = 404 (the theme contract: 404 means "no more pages").
+
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import * as cheerio from "cheerio";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+
+export const DOMAIN = "https://madaradex.org";
+export const SLUG = "wireless-onahole";
+export const POST_ID = "391";
+/**
+ * Id that only resolves through the page's own <link rel="canonical"> / og:url:
+ * the mock does not model the followed redirect for it, so the app reports the
+ * requested `/?p=` URL and the extension must parse the document head.
+ */
+export const HTML_CANONICAL_POST_ID = "392";
+/** Id whose `/?p=` page (200) exposes no /title/<slug>/ hint in URL or markup. */
+export const NO_SLUG_POST_ID = "111111";
+
+export function loadFixture(name) {
+  return fs.readFileSync(path.join(here, "fixtures", name), "utf8");
+}
+
+let cache;
+function fixtures() {
+  if (cache) return cache;
+  const detailHtml = loadFixture("madaradex_detail.html");
+  const $ = cheerio.load(detailHtml);
+  const realChapters = $("li.wp-manga-chapter")
+    .toArray()
+    .map((element) => $.html(element));
+  const page1 = '<div class="listing-chapters_wrap"><ul class="main version-chap">' + realChapters.join("\n") + "</ul></div>";
+
+  // Older chapters that the live detail capture does not include (it only shows 80 of 129);
+  // same markup contract as the captured rows.
+  const older = Array.from({ length: 50 }, (_, index) => {
+    const number = 50 - index;
+    const day = String((index % 27) + 1).padStart(2, "0");
+    return (
+      '<li class="wp-manga-chapter"><a data-local-series="' + POST_ID + '" href="' + DOMAIN + "/title/" + SLUG + "/chapter-" + number + '/">' +
+      '<span class="mdxr-chapter-name" data-chapter-number="' + number + '">Chapter ' + number + "</span>" +
+      '<time class="chapter-release-date" datetime="2025-09-' + day + ' 12:00:00">September ' + day + ", 2025</time></a></li>"
+    );
+  });
+  const page2 = '<div class="listing-chapters_wrap"><ul class="main version-chap">' + older.join("\n") + "</ul></div>";
+
+  cache = {
+    home: loadFixture("madaradex_home.html"),
+    detail: detailHtml,
+    chapter: loadFixture("madaradex_chapter.html"),
+    all: loadFixture("madaradex_all.html"),
+    search: loadFixture("madaradex_search.html"),
+    page1,
+    page2,
+    realChapterCount: realChapters.length,
+  };
+  return cache;
+}
+
+function pathOf(url) {
+  return new URL(url).pathname;
+}
+
+function pageOf(url) {
+  const value = new URL(url).searchParams.get("mdxr_chapter_page");
+  const page = Number(value ?? "1");
+  return Number.isFinite(page) ? page : 1;
+}
+
+export function createMadaraDexHandlers() {
+  const state = { ajaxPages: [], requests: [], legacyRequests: [], fallbackRequests: [] };
+
+  const record = (req) => {
+    state.requests.push({ method: req.method, url: req.url, body: req.body });
+  };
+
+  const handlers = [
+    {
+      name: "madaradex-chapter-ajax-end",
+      match: (req) => /\/title\/[^/]+\/ajax\/chapters\/?$/.test(pathOf(req.url)) && pageOf(req.url) >= 3,
+      headers: { "Content-Type": "text/html" },
+      status: 404,
+      body: () => {
+        state.ajaxPages.push(3);
+        return "<html><body><h1>404 Not Found</h1></body></html>";
+      },
+    },
+    {
+      name: "madaradex-chapter-ajax",
+      match: (req) => /\/title\/[^/]+\/ajax\/chapters\/?$/.test(pathOf(req.url)),
+      headers: { "Content-Type": "text/html" },
+      body: (req) => {
+        record(req);
+        const page = pageOf(req.url);
+        state.ajaxPages.push(page);
+        const data = fixtures();
+        return page <= 1 ? data.page1 : data.page2;
+      },
+    },
+    {
+      name: "madaradex-chapter-page",
+      match: (req) => req.method === "GET" && /\/title\/[^/]+\/chapter[^/]*\/?$/.test(pathOf(req.url)),
+      headers: { "Content-Type": "text/html" },
+      body: (req) => {
+        record(req);
+        return fixtures().chapter;
+      },
+    },
+    {
+      name: "madaradex-search",
+      match: (req) => {
+        const url = new URL(req.url);
+        return req.method === "GET" && url.pathname === "/" && url.searchParams.has("s");
+      },
+      headers: { "Content-Type": "text/html" },
+      body: (req) => {
+        record(req);
+        return fixtures().search;
+      },
+    },
+    {
+      name: "madaradex-listings",
+      match: (req) => {
+        if (req.method !== "GET") return false;
+        const pathname = pathOf(req.url);
+        return (
+          pathname === "/all" ||
+          pathname.startsWith("/all/") ||
+          pathname.startsWith("/genre/") ||
+          pathname.startsWith("/authors/") ||
+          pathname === "/page" ||
+          pathname.startsWith("/page/")
+        );
+      },
+      headers: { "Content-Type": "text/html" },
+      body: (req) => {
+        record(req);
+        return fixtures().all;
+      },
+    },
+    {
+      name: "madaradex-detail",
+      match: (req) => req.method === "GET" && /\/title\/[^/]+\/?$/.test(pathOf(req.url)),
+      headers: { "Content-Type": "text/html" },
+      body: (req) => {
+        record(req);
+        return fixtures().detail;
+      },
+    },
+    // A legacy 0.8-era library stores the WordPress post id as mangaId; the extension
+    // resolves it with GET /?p=<id>, which the live site 301s to /title/<slug>/.
+    // The handler returns the detail page and the final URL a followed redirect gives.
+    {
+      name: "madaradex-legacy-id",
+      match: (req) => {
+        if (req.method !== "GET") return false;
+        const url = new URL(req.url);
+        return url.pathname === "/" && url.searchParams.get("p") === POST_ID;
+      },
+      headers: { "Content-Type": "text/html" },
+      url: () => DOMAIN + "/title/" + SLUG + "/",
+      body: (req) => {
+        record(req);
+        state.legacyRequests.push(req.url);
+        return fixtures().detail;
+      },
+    },
+    // Same redirect in reality, but the harness reports the requested ?p= URL (like an
+    // older app build): the slug must come from the document head instead.
+    {
+      name: "madaradex-legacy-id-html-canonical",
+      match: (req) => {
+        if (req.method !== "GET") return false;
+        const url = new URL(req.url);
+        return url.pathname === "/" && url.searchParams.get("p") === HTML_CANONICAL_POST_ID;
+      },
+      headers: { "Content-Type": "text/html" },
+      body: (req) => {
+        record(req);
+        state.legacyRequests.push(req.url);
+        return fixtures().detail;
+      },
+    },
+    // A 200 page that carries no /title/<slug>/ hint at all (URL, canonical, og:url or
+    // title links): the extension must report a clear resolution error, not crash.
+    {
+      name: "madaradex-legacy-id-no-slug",
+      match: (req) => {
+        if (req.method !== "GET") return false;
+        const url = new URL(req.url);
+        return url.pathname === "/" && url.searchParams.get("p") === NO_SLUG_POST_ID;
+      },
+      headers: { "Content-Type": "text/html" },
+      body: (req) => {
+        record(req);
+        state.legacyRequests.push(req.url);
+        return "<!doctype html><html><head><title>Untitled</title></head><body><p>no permalink here</p></body></html>";
+      },
+    },
+    // An id the site cannot resolve: a plain 404 (the extension wraps it informatively).
+    {
+      name: "madaradex-legacy-id-404",
+      match: (req) => {
+        if (req.method !== "GET") return false;
+        const url = new URL(req.url);
+        const postId = url.searchParams.get("p");
+        return (
+          url.pathname === "/" &&
+          postId !== null &&
+          postId !== POST_ID &&
+          postId !== HTML_CANONICAL_POST_ID &&
+          postId !== NO_SLUG_POST_ID
+        );
+      },
+      headers: { "Content-Type": "text/html" },
+      status: 404,
+      body: (req) => {
+        record(req);
+        state.legacyRequests.push(req.url);
+        return "<html><body><h1>404 Not Found</h1></body></html>";
+      },
+    },
+    {
+      name: "madaradex-home",
+      match: (req) => {
+        const url = new URL(req.url);
+        return req.method === "GET" && (url.pathname === "/" || url.pathname === "");
+      },
+      headers: { "Content-Type": "text/html" },
+      body: (req) => {
+        record(req);
+        return fixtures().home;
+      },
+    },
+    {
+      name: "madaradex-head",
+      match: (req) => req.method === "HEAD",
+      headers: {},
+      body: () => "",
+    },
+    {
+      name: "madaradex-cdn-image",
+      match: (req) => req.url.indexOf("https://cdn.madaradex.org/") === 0,
+      headers: { "Content-Type": "image/webp" },
+      body: () => {
+        // Minimal 1x1 lossy WebP so an image probe gets a 200 without the CDN auth wall.
+        return Buffer.from("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==", "base64");
+      },
+    },
+    {
+      name: "madaradex-fallback",
+      match: () => true,
+      headers: { "Content-Type": "text/plain" },
+      status: 404,
+      body: (req) => {
+        state.fallbackRequests.push(req.method + " " + req.url);
+        return "Harness: no MadaraDex fixture route for " + req.method + " " + req.url;
+      },
+    },
+  ];
+
+  return { handlers, state };
+}

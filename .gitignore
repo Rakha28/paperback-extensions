@@ -5,3 +5,10 @@ dist/
 .recon/
 *.tsbuildinfo
 .env
+
+# local migration workspace / user backups (never commit library data)
+.migrate/
+*.pas5
+tools/migrate/out/
+tools/migrate/data/
+migration-report.md

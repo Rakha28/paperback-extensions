@@ -175,19 +175,57 @@ export interface DecodedChapterId {
   apiChapterId?: number;
 }
 
-/** Accepts both the "27.5::99123" form and a bare chapter number. */
+/**
+ * Chapter number out of the tail of a 0.8-era chapterId:
+ * "chapter-27" -> 27, "27" -> 27 and the old fractional "3-2" -> 3.2
+ * (the 0.8 module joined the decimal part with a hyphen).
+ */
+function legacyChapterNumber(value: string): number | undefined {
+  const withoutQuery = value.split(/[?#]/)[0] ?? "";
+  const segments = withoutQuery.split("/").filter((segment) => segment !== "");
+  const tail = (segments.length > 0 ? segments[segments.length - 1] : withoutQuery) ?? "";
+  let candidate = tail.trim();
+  if (!candidate) return undefined;
+
+  // Legacy ids prefix the number with "chapter" (sometimes "Chapter 27").
+  candidate = candidate.replace(/^chapter[\s._-]*/i, "");
+  if (!candidate) return undefined;
+
+  const fraction = /^(\d+)-(\d+)$/.exec(candidate);
+  if (fraction !== null) {
+    const parsed = Number(`${fraction[1]}.${fraction[2]}`);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+
+  const parsed = Number.parseFloat(candidate);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+/**
+ * Accepts the canonical "27.5::99123" / "27.5" forms plus every 0.8-era chapterId
+ * shape a saved library can still contain:
+ * "chapter-27", "<slug>/chapter-27", "<slug>/27", "27",
+ * "https://hiperdex.top/manga/<slug>/27" and "<slug>/chapter-3-2" (= 3.2).
+ */
 export function decodeChapterId(chapterId: string): DecodedChapterId {
   const raw = String(chapterId ?? "").trim();
   if (!raw) return {};
+
   const separator = raw.indexOf("::");
-  const numberPart = separator === -1 ? raw : raw.slice(0, separator);
-  const idPart = separator === -1 ? "" : raw.slice(separator + 2);
-  const chapterNumber = Number.parseFloat(numberPart);
-  const apiChapterId = Number.parseInt(idPart, 10);
-  return {
-    ...(Number.isFinite(chapterNumber) ? { chapterNumber } : {}),
-    ...(Number.isFinite(apiChapterId) ? { apiChapterId } : {}),
-  };
+  if (separator !== -1) {
+    const canonicalNumber = Number.parseFloat(raw.slice(0, separator));
+    const apiChapterId = Number.parseInt(raw.slice(separator + 2), 10);
+    const chapterNumber = Number.isFinite(canonicalNumber)
+      ? canonicalNumber
+      : legacyChapterNumber(raw);
+    return {
+      ...(chapterNumber !== undefined && Number.isFinite(chapterNumber) ? { chapterNumber } : {}),
+      ...(Number.isFinite(apiChapterId) ? { apiChapterId } : {}),
+    };
+  }
+
+  const chapterNumber = legacyChapterNumber(raw);
+  return chapterNumber === undefined ? {} : { chapterNumber };
 }
 
 // --- getMangaDetails ---
@@ -265,8 +303,11 @@ export function parseChapters(
   rows: ApiChapter[] | null | undefined,
   sourceManga: SourceManga,
 ): Chapter[] {
-  const chapters: Chapter[] = [];
-  const seen = new Set<string>();
+  // First pass: normalise the readable rows and pre-count chapter numbers, so the
+  // canonical id can be a plain number except where a duplicate number needs the
+  // API id to stay distinguishable (and the choice is deterministic either way).
+  const readable: { row: ApiChapter; chapterNumber: number }[] = [];
+  const numberCounts = new Map<number, number>();
   for (const row of rows ?? []) {
     const status = String(row.status ?? "").trim().toLowerCase();
     if (HIDDEN_CHAPTER_STATUSES.has(status)) continue;
@@ -274,9 +315,19 @@ export function parseChapters(
     const chapterNumber = typeof row.number === "number" ? row.number : Number(row.number);
     if (!Number.isFinite(chapterNumber)) continue;
 
+    readable.push({ row, chapterNumber });
+    numberCounts.set(chapterNumber, (numberCounts.get(chapterNumber) ?? 0) + 1);
+  }
+
+  const chapters: Chapter[] = [];
+  const seen = new Set<string>();
+  for (const { row, chapterNumber } of readable) {
     const apiChapterId =
       typeof row.id === "number" && Number.isFinite(row.id) ? row.id : undefined;
-    const chapterId = encodeChapterId(chapterNumber, apiChapterId);
+    const chapterId =
+      (numberCounts.get(chapterNumber) ?? 0) > 1
+        ? encodeChapterId(chapterNumber, apiChapterId)
+        : formatChapterNumber(chapterNumber);
     if (seen.has(chapterId)) continue;
     seen.add(chapterId);
 

@@ -131,10 +131,16 @@ export class HiperDexExtension implements ExtensionImpl<typeof HiperDexConfig> {
   async getChapterDetails(chapter: Chapter): Promise<ChapterDetails> {
     const mangaId = requireMangaId(chapter.sourceManga.mangaId, "getChapterDetails");
     const decoded = decodeChapterId(chapter.chapterId);
-    const chapterNumber = decoded.chapterNumber;
+    // The app passes the whole Chapter object, so a library entry saved by an older
+    // extension still carries the parsed number in chapNum even when its legacy
+    // chapterId cannot be decoded (or is some unrecognised legacy shape).
+    const fallbackNumber =
+      typeof chapter.chapNum === "number" ? chapter.chapNum : Number(chapter.chapNum);
+    const chapterNumber =
+      decoded.chapterNumber ?? (Number.isFinite(fallbackNumber) ? fallbackNumber : undefined);
     if (chapterNumber === undefined) {
       throw new Error(
-        `HiperDex: chapter "${chapter.chapterId}" of "${mangaId}" has no usable chapter number.`,
+        `HiperDex: chapter "${chapter.chapterId}" of "${mangaId}" has no usable chapter number (chapter.chapNum was ${String(chapter.chapNum)}).`,
       );
     }
 

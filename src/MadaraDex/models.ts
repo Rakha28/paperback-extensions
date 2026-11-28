@@ -41,6 +41,19 @@ export const LAST_CHAPTER_URL_STATE_KEY = "MadaraDex:lastChapterUrl";
 export const GENRES_STATE_KEY = "MadaraDex:genres";
 export const GENRES_STATE_TTL_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * Application-state key for the legacy numeric WordPress post id -> slug map.
+ *
+ * 0.8-era extensions stored the WordPress post id (e.g. "2834") as the MadaraDex
+ * mangaId, while the current extension addresses titles by their /title/<slug>/ slug.
+ * One `GET /?p=<id>` resolves an id, and the answer is cached here so a huge old
+ * library costs one request per distinct title, not per call.
+ */
+export const LEGACY_MANGA_ID_STATE_KEY = "MadaraDex:legacyMangaIds";
+
+/** Upper bound for the legacy id cache in Application state. */
+export const LEGACY_MANGA_IDS_MAX = 200;
+
 /** Lifetime of the cached home page (the three discover sections share one request). */
 export const HOME_CACHE_TTL_MS = 60_000;
 
@@ -199,6 +212,23 @@ export function normalizeMangaId(mangaId: string): string {
   const firstSegment = tail.split(/[/?#]/)[0] ?? "";
   return decodeURIComponent(firstSegment);
 }
+
+/**
+ * True when the app stored a legacy numeric WordPress post id ("2834") instead of a slug.
+ *
+ * The site's permalink for such an id is `/?p=<id>`, which 301s to /title/<slug>/.
+ */
+export function isLegacyNumericMangaId(mangaId: string): boolean {
+  return /^[1-9]\d*$/.test(mangaId.trim());
+}
+
+/** WordPress post-id URL: `/?p=<id>` (301s to the canonical /title/<slug>/ page). */
+export function legacyMangaIdUrl(postId: string): string {
+  return `${DOMAIN}/?${queryString([["p", postId.trim()]])}`;
+}
+
+/** Application-state value of the legacy numeric id -> slug map. */
+export type MadaraDexLegacyMangaIdCache = Record<string, string>;
 
 /**
  * Normalise a chapter id to the URL tail used by the site ("chapter-12", "chapter12").

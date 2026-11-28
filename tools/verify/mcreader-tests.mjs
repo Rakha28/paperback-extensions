@@ -1,0 +1,215 @@
+import { createRuntime, loadExtension, check, checkAsync, assert, assertEqual, assertIncludes } from "./runtime.mjs";
+import { createMcReaderHandlers, DOMAIN } from "./fixtures-mcreader.mjs";
+
+function headerValue(headers, name) {
+  if (!headers) return undefined;
+  const wanted = name.toLowerCase();
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === wanted) return headers[key];
+  }
+  return undefined;
+}
+
+export async function verifyMcReader(bundlePath) {
+  const fixture = createMcReaderHandlers();
+  const runtime = createRuntime({ handlers: fixture.handlers });
+  let loaded = null;
+
+  check("McReader: bundle loads and exports the extension", () => {
+    loaded = loadExtension(bundlePath, runtime);
+    assertEqual(loaded.name, "McReader", "exported extension name");
+    return loaded.name;
+  });
+  if (!loaded) return;
+  const ext = loaded.extension;
+
+  await checkAsync("McReader: initialise() registers interceptors", async () => {
+    await ext.initialise();
+    assert(runtime.interceptors.length >= 2, "at least 2 interceptors registered, got " + runtime.interceptors.length);
+    return runtime.interceptors.map((entry) => entry.id);
+  });
+
+  const details = await checkAsync("McReader: getMangaDetails parses the page", async () => ext.getMangaDetails("solo-leveling"));
+  if (details) {
+    check("McReader: mangaInfo field mapping", () => {
+      const info = details.mangaInfo;
+      assertEqual(details.mangaId, "solo-leveling", "mangaId");
+      assertEqual(info.primaryTitle, "Solo Leveling", "primaryTitle");
+      assert(Array.isArray(info.secondaryTitles) && info.secondaryTitles.length === 2, "two secondary titles, got " + JSON.stringify(info.secondaryTitles));
+      assertIncludes(info.secondaryTitles[0], "Na Honjaman", "secondary title retained");
+      assertEqual(info.thumbnailUrl, "https://cdn.mgeko.cc/covers/solo.jpg", "thumbnailUrl");
+      assertEqual(info.author, "Chugong", "author");
+      assertEqual(info.artist, "Chugong", "artist");
+      assertEqual(info.status, "Ongoing", "status");
+      assertEqual(info.contentRating, "MATURE", "contentRating");
+      assert(info.tagGroups && info.tagGroups[0] && info.tagGroups[0].tags.length === 3, "three genre tags");
+      assertEqual(info.tagGroups[0].tags[0].id, encodeURI("Action"), "first tag id");
+      assertIncludes(info.synopsis, "gates opened", "description parsed");
+      assertIncludes(info.synopsis, "&", "description entity decoded");
+      assertEqual(info.shareUrl, DOMAIN + "/manga/solo-leveling", "shareUrl");
+      return info.primaryTitle;
+    });
+
+    const chapters = await checkAsync("McReader: getChapters parses the chapter list", async () => {
+      const value = await ext.getChapters(details);
+      assert(Array.isArray(value) && value.length === 3, "three chapters, got " + (Array.isArray(value) ? value.length : typeof value));
+      return value;
+    });
+    if (chapters) {
+      check("McReader: chapters newest-first and mapped", () => {
+        assertEqual(chapters[0].chapNum, 3, "newest first chapNum");
+        assertEqual(chapters[2].chapNum, 1, "third chapNum");
+        assertEqual(chapters[0].chapterId, "9003", "chapterId from href");
+        assertEqual(chapters[0].title, "Chapter 3", "chapter title");
+        assertEqual(chapters[0].langCode, "en", "langCode");
+        assert(Object.prototype.toString.call(chapters[0].publishDate) === "[object Date]", "publishDate Date");
+        assert(chapters[0].sourceManga === details, "sourceManga reference");
+        return chapters.map((chapter) => chapter.chapNum);
+      });
+
+      const chapterDetails = await checkAsync("McReader: getChapterDetails resolves page URLs", async () => ext.getChapterDetails(chapters[0]));
+      if (chapterDetails) {
+        check("McReader: page URL normalization", () => {
+          assertEqual(chapterDetails.id, "9003", "chapter details id");
+          assertEqual(chapterDetails.mangaId, "solo-leveling", "chapter details mangaId");
+          assertEqual(chapterDetails.pages.length, 2, "two pages (empty src skipped)");
+          assertEqual(chapterDetails.pages[0], "https://cdn.mgeko.cc/pages/1.jpg", "absolute page kept");
+          assertEqual(chapterDetails.pages[1], "https://www.mgeko.cc/pages/2.jpg", "relative page resolved");
+          return chapterDetails.pages;
+        });
+      }
+    }
+  }
+
+  const sections = await checkAsync("McReader: getDiscoverSections", async () => ext.getDiscoverSections());
+  if (sections) {
+    check("McReader: discover section ids/types", () => {
+      const byId = Object.fromEntries(sections.map((section) => [section.id, section]));
+      assertEqual(sections.length, 3, "three sections");
+      assertEqual(byId.most_viewed.type, 2, "most_viewed is prominentCarousel");
+      assertEqual(byId.new.type, 1, "new is simpleCarousel");
+      assertEqual(byId.updated.type, 1, "updated is simpleCarousel");
+      return sections.map((section) => section.id);
+    });
+
+    check("McReader: getDiscoverSections performs no I/O", () => {
+      assertEqual(fixture.state.jumboHits, 0, "jumbo page requested during section listing");
+      return true;
+    });
+
+    const sectionItems = {};
+    await checkAsync("McReader: discover items for all sections", async () => {
+      for (const section of sections) {
+        sectionItems[section.id] = await ext.getDiscoverSectionItems(section, undefined);
+      }
+    });
+    check("McReader: one jumbo request serves all three sections", () => {
+      assertEqual(fixture.state.jumboHits, 1, "jumbo requests after all section items");
+      return true;
+    });
+
+    check("McReader: most_viewed items", () => {
+      const page = sectionItems.most_viewed;
+      assert(page && page.items.length === 2, "two most-viewed items");
+      assertEqual(page.items[0].type, "prominentCarouselItem", "item type");
+      assertEqual(page.items[0].mangaId, "most-viewed-1", "item mangaId");
+      assertIncludes(page.items[0].subtitle ?? "", "Stars", "subtitle has Stars");
+      return page.items.length;
+    });
+    check("McReader: new items", () => {
+      const page = sectionItems.new;
+      assert(page && page.items.length === 2, "two new items");
+      assertEqual(page.items[0].type, "simpleCarouselItem", "item type");
+      assertEqual(page.items[0].title, "New One", "item title");
+      return page.items.length;
+    });
+    check("McReader: updated items and subtitle", () => {
+      const page = sectionItems.updated;
+      assert(page && page.items.length === 2, "two updated items");
+      assertIncludes(page.items[0].subtitle ?? "", "ago", "subtitle has relative time");
+      return page.items.length;
+    });
+
+    const moreOne = await checkAsync("McReader: discover pagination page 1", async () => ext.getDiscoverSectionItems(sections.find((section) => section.id === "most_viewed"), { page: 1 }));
+    if (moreOne) {
+      check("McReader: discover pagination next metadata", () => {
+        assertEqual(moreOne.items.length, 2, "two browse items");
+        assert(moreOne.metadata && moreOne.metadata.page === 2, "next page metadata, got " + JSON.stringify(moreOne.metadata));
+        return moreOne.metadata;
+      });
+    }
+    const moreTwo = await checkAsync("McReader: discover pagination last page", async () => ext.getDiscoverSectionItems(sections.find((section) => section.id === "most_viewed"), { page: 2 }));
+    if (moreTwo) {
+      check("McReader: discover pagination ends", () => {
+        assertEqual(moreTwo.items.length, 2, "two items on last page");
+        assert(moreTwo.metadata === undefined || moreTwo.metadata.completed === true, "pagination ended, got " + JSON.stringify(moreTwo.metadata));
+        return true;
+      });
+    }
+  }
+
+  const form = await checkAsync("McReader: getAdvancedSearchForm builds a genre filter", async () => ext.getAdvancedSearchForm({ title: "", metadata: { genre: "fantasy" } }));
+  if (form) {
+    check("McReader: search form metadata round-trip", () => {
+      const sections = form.getSections();
+      assert(Array.isArray(sections) && sections.length >= 1, "form sections");
+      const serialized = JSON.stringify(sections);
+      assertIncludes(serialized, "Fantasy", "genre options include Fantasy");
+      assertIncludes(serialized, "Any", "genre options include Any");
+      const metadata = form.getSearchQueryMetadata();
+      assertEqual(metadata.genre, "fantasy", "initial metadata genre");
+      return metadata;
+    });
+  }
+
+  const titleSearch = await checkAsync("McReader: getSearchResults title search", async () => ext.getSearchResults({ title: "solo", metadata: { genre: "fantasy" } }, undefined, undefined));
+  if (titleSearch) {
+    check("McReader: title search items", () => {
+      assertEqual(titleSearch.items.length, 2, "two results");
+      assertEqual(titleSearch.items[0].mangaId, "search-1", "first result id");
+      assertEqual(titleSearch.items[0].title, "Searched One", "first result title");
+      assertEqual(titleSearch.items[1].imageUrl, "https://www.mgeko.cc/covers/s2.jpg", "relative image resolved");
+      assert(fixture.state.searchHits >= 1, "search endpoint called");
+      return titleSearch.items.length;
+    });
+  }
+
+  const genreSearch = await checkAsync("McReader: getSearchResults genre browse", async () => ext.getSearchResults({ title: "", metadata: { genre: "fantasy" } }, undefined, undefined));
+  if (genreSearch) {
+    check("McReader: genre browse items", () => {
+      assertEqual(genreSearch.items.length, 2, "two browse results");
+      assertIncludes(genreSearch.items[0].mangaId, "genre-fantasy", "genre browse id prefix");
+      assert(genreSearch.metadata && genreSearch.metadata.page === 2, "next page metadata");
+      return genreSearch.items.length;
+    });
+  }
+
+  await checkAsync("McReader: cloudflareBypassCompleted stores cookies", async () => {
+    await ext.cloudflareBypassCompleted?.({ url: DOMAIN, method: "GET" }, [{ name: "cf_clearance", value: "clear123", domain: "mgeko.cc", path: "/", expires: new Date(Date.now() + 3600000) }], {});
+    await ext.getMangaDetails("solo-leveling");
+    const sent = runtime.requests.some((req) => String(headerValue(req.headers, "Cookie") ?? "").indexOf("cf_clearance=clear123") !== -1);
+    assert(sent, "no request carried the bypass cookie");
+  });
+
+  check("McReader: browser headers applied", () => {
+    const sent = runtime.requests.some((req) => req.url.indexOf("mgeko.cc") !== -1 && headerValue(req.headers, "referer") === DOMAIN + "/");
+    assert(sent, "no request carried the site referer");
+    return true;
+  });
+
+  const cloudflareRuntime = createRuntime({ handlers: [{ match: () => true, status: 503, body: "<html>blocked</html>" }] });
+  const cloudflareLoaded = loadExtension(bundlePath, cloudflareRuntime);
+  await cloudflareLoaded.extension.initialise();
+  await checkAsync("McReader: 503 maps to CloudflareError", async () => {
+    let caught = null;
+    try {
+      await cloudflareLoaded.extension.getMangaDetails("solo-leveling");
+    } catch (error) {
+      caught = error;
+    }
+    assert(caught, "expected getMangaDetails to reject");
+    assertEqual(caught.type, "cloudflareError", "error type");
+    assert(caught.resolutionRequest && caught.resolutionRequest.url, "resolution request present");
+    return caught.message;
+  });
+}
