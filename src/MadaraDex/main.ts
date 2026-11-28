@@ -1,0 +1,403 @@
+/**
+ * MadaraDex 0.9 extension.
+ *
+ * The site is WordPress with the custom `madaradex-reader` theme: title pages live at
+ * /title/<slug>/, chapter pages at /title/<slug>/<chapterId>/ and the index/search use
+ * the theme's `mdxr_*` query parameters. Transport lives in network.ts, parsing in
+ * parsers.ts, the advanced search form in forms.ts; this file wires them to the 0.9 API.
+ *
+ * NOTE (chapter images): the chapter CDN (cdn.madaradex.org) is guarded by the site's
+ * Turnstile image-protection plugin. Its URLs are read from `data-mdx-protected-src` and
+ * returned; getChapterDetails probes the first page and throws a CloudflareError when the
+ * CDN refuses it, so the app's bypass web view can run the site's check and store the
+ * `mdx_ready` cookie. Everything else (metadata, chapters, search, home) is unaffected.
+ */
+
+import {
+  BasicRateLimiter,
+  CloudflareError,
+  CookieStorageInterceptor,
+  DiscoverSectionType,
+  type Chapter,
+  type ChapterDetails,
+  type Cookie,
+  type DiscoverSection,
+  type DiscoverSectionItem,
+  type ExtensionImpl,
+  type Metadata,
+  type PagedResults,
+  type Request,
+  type SearchQuery,
+  type SearchResultItem,
+  type SortingOption,
+  type SourceManga,
+} from "@paperback/types";
+import type { CheerioAPI } from "cheerio";
+import type MadaraDexConfig from "./pbconfig";
+import { MadaraDexSearchForm } from "./forms";
+import {
+  DISCOVER_SECTIONS,
+  DOMAIN,
+  GENRES_STATE_KEY,
+  GENRES_STATE_TTL_MS,
+  HOME_CACHE_TTL_MS,
+  LAST_CHAPTER_URL_STATE_KEY,
+  MAX_CHAPTER_PAGES,
+  MAX_LISTING_PAGES,
+  chapterListPageUrl,
+  chapterPageUrl,
+  completedMetadata,
+  discoverSectionSpec,
+  homeUrl,
+  isPlainRecord,
+  listingUrl,
+  normalizeChapterId,
+  normalizeMangaId,
+  pageMetadata,
+  readDiscoverMetadata,
+  readSearchMetadata,
+  readSearchPagingMetadata,
+  searchUrl,
+  titleUrl,
+  type MadaraDexGenre,
+  type MadaraDexGenreCache,
+} from "./models";
+import {
+  MadaraDexInterceptor,
+  hasImageAuthCookie,
+  probeImageAccess,
+  requestHtml,
+  requestHtmlOrUndefined,
+} from "./network";
+import {
+  buildChapters,
+  parseChapterDetails,
+  parseChapterRows,
+  parseGenres,
+  parseHomeSectionItems,
+  parseListingItems,
+  parseMangaDetails,
+  readChapterPagination,
+  readListingPagination,
+  toChapterUpdateItems,
+  toProminentItems,
+  toSearchResults,
+  toSimpleItems,
+} from "./parsers";
+
+function requireMangaId(mangaId: string, method: string): string {
+  const slug = normalizeMangaId(mangaId);
+  if (!slug) throw new Error(`MadaraDex: ${method} was called without a mangaId.`);
+  return slug;
+}
+
+export class MadaraDexExtension implements ExtensionImpl<typeof MadaraDexConfig> {
+  private readonly rateLimiter = new BasicRateLimiter("main", {
+    numberOfRequests: 3,
+    bufferInterval: 1,
+    ignoreImages: true,
+  });
+  private readonly interceptor = new MadaraDexInterceptor("main");
+  private readonly cookieStorage = new CookieStorageInterceptor({ storage: "stateManager" });
+
+  /** Cached home document so the three discover sections share one request. */
+  private homeCache?: { fetchedAt: number; $: CheerioAPI };
+  private homeFetch?: Promise<CheerioAPI>;
+
+  async initialise(): Promise<void> {
+    this.cookieStorage.registerInterceptor();
+    this.rateLimiter.registerInterceptor();
+    this.interceptor.registerInterceptor();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Manga details
+  // ---------------------------------------------------------------------------
+
+  async getMangaDetails(mangaId: string): Promise<SourceManga> {
+    const slug = requireMangaId(mangaId, "getMangaDetails");
+    const $ = await requestHtml(titleUrl(slug));
+    return parseMangaDetails($, slug);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Chapters
+  // ---------------------------------------------------------------------------
+
+  async getChapters(sourceManga: SourceManga): Promise<Chapter[]> {
+    const slug = requireMangaId(sourceManga.mangaId, "getChapters");
+    const detailUrl = titleUrl(slug);
+    const $ = await requestHtml(detailUrl);
+
+    const rows = parseChapterRows($);
+    const seen = new Set(rows.map((row) => row.chapterId));
+    let pagination = readChapterPagination($);
+    let nextPage = rows.length > 0 ? 2 : 1;
+    let continuePaging = rows.length === 0 || pagination.hasNext;
+
+    // The site paginates the chapter list server-side behind the same mdxr_chapter_page
+    // parameter: past the last page the AJAX endpoint answers 404 (keiyoushi relies on that).
+    for (let guard = 0; continuePaging && guard < MAX_CHAPTER_PAGES; guard++) {
+      const pageDocument = await requestHtmlOrUndefined(chapterListPageUrl(slug, nextPage));
+      if (pageDocument === undefined) break;
+
+      const fresh = parseChapterRows(pageDocument).filter((row) => !seen.has(row.chapterId));
+      // A page beyond the range is clamped to the last one, so no fresh rows means "done".
+      if (fresh.length === 0) break;
+      for (const row of fresh) {
+        seen.add(row.chapterId);
+        rows.push(row);
+      }
+
+      pagination = readChapterPagination(pageDocument);
+      continuePaging = pagination.hasNext;
+      nextPage += 1;
+    }
+
+    if (rows.length === 0) {
+      throw new Error(
+        `MadaraDex couldn't find any chapters for mangaId "${slug}" at ${detailUrl} (empty chapter list or changed layout).`,
+      );
+    }
+    return buildChapters(rows, sourceManga);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Chapter details (pages)
+  // ---------------------------------------------------------------------------
+
+  async getChapterDetails(chapter: Chapter): Promise<ChapterDetails> {
+    const slug = requireMangaId(chapter.sourceManga.mangaId, "getChapterDetails");
+    const chapterId = normalizeChapterId(chapter.chapterId);
+    if (!chapterId) {
+      throw new Error(`MadaraDex: getChapterDetails received an empty chapterId (mangaId "${slug}").`);
+    }
+
+    const url = chapterPageUrl(slug, chapterId);
+    const $ = await requestHtml(url);
+    const details = parseChapterDetails($, slug, chapterId, url);
+
+    // Remember the chapter page: network.ts uses it as the Referer for cdn.madaradex.org.
+    Application.setState(url, LAST_CHAPTER_URL_STATE_KEY);
+    await this.assertChapterImagesAccessible(details.pages, url);
+    return details;
+  }
+
+  /**
+   * Throw a CloudflareError when the image CDN refuses the first page, so the app opens
+   * its bypass web view on the chapter page (the site's JS then runs Turnstile and sets
+   * `mdx_ready`). Skipped entirely when that cookie is already stored.
+   *
+   * NOTE: this is best effort by design - the app's own image loader does not go through
+   * our interceptors, so a stored cookie does not guarantee the images render.
+   */
+  private async assertChapterImagesAccessible(pages: readonly string[], chapterUrl: string): Promise<void> {
+    const firstPage = pages[0];
+    if (firstPage === undefined) return;
+    if (hasImageAuthCookie(this.cookieStorage.cookies)) return;
+
+    const probe = await probeImageAccess(firstPage, chapterUrl);
+    if (probe !== "blocked") return;
+
+    throw new CloudflareError(
+      { url: chapterUrl, method: "GET" },
+      "MADARADEX IMAGE VERIFICATION: cdn.madaradex.org wants the site's Cloudflare Turnstile check before its images can load (HTTP 403). Open the bypass web view, finish the check on this chapter page, then retry.",
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Discover sections
+  // ---------------------------------------------------------------------------
+
+  async getDiscoverSections(): Promise<DiscoverSection[]> {
+    return DISCOVER_SECTIONS.map((section) => ({
+      id: section.id,
+      title: section.title,
+      subtitle: section.subtitle,
+      type: section.type,
+    }));
+  }
+
+  async getDiscoverSectionItems(
+    section: DiscoverSection,
+    metadata?: Metadata,
+  ): Promise<PagedResults<DiscoverSectionItem>> {
+    const spec = discoverSectionSpec(section.id);
+    if (spec === undefined) return { items: [] };
+
+    const paging = readDiscoverMetadata(metadata);
+    if (paging.completed) return { items: [] };
+
+    if (paging.page === undefined) {
+      // First page = the site's own home shelf for this section.
+      const $ = await this.getHomePage();
+      const items = parseHomeSectionItems($, spec.id);
+      if (items.length === 0) return { items: [] };
+      // "View more" continues on the index right after the last item already shown.
+      const metadata: Metadata = { page: 2, skip: items.length };
+      const lastItem = items[items.length - 1];
+      if (lastItem !== undefined && "mangaId" in lastItem) metadata["afterMangaId"] = lastItem.mangaId;
+      return { items, metadata };
+    }
+
+    if (paging.page > MAX_LISTING_PAGES) return { items: [] };
+    const $ = await requestHtml(listingUrl({ page: paging.page - 1, order: spec.order || undefined }));
+    let cards = parseListingItems($);
+    if (paging.afterMangaId !== undefined) {
+      const lastShownIndex = cards.findIndex((card) => card.mangaId === paging.afterMangaId);
+      cards = lastShownIndex >= 0 ? cards.slice(lastShownIndex + 1) : cards.slice(paging.skip ?? 0);
+    } else if (paging.skip !== undefined && paging.skip > 0) {
+      cards = cards.slice(paging.skip);
+    }
+
+    const items = this.mapListingItems(spec.type, cards);
+    if (items.length === 0) return { items: [], metadata: completedMetadata() };
+    if (!readListingPagination($).hasNext) return { items, metadata: completedMetadata() };
+    return { items, metadata: pageMetadata(paging.page + 1) };
+  }
+
+  /** Map index cards to the item type the section advertises. */
+  private mapListingItems(
+    sectionType: DiscoverSectionType,
+    cards: ReturnType<typeof parseListingItems>,
+  ): DiscoverSectionItem[] {
+    switch (sectionType) {
+      case DiscoverSectionType.prominentCarousel:
+        return toProminentItems(cards);
+      case DiscoverSectionType.chapterUpdates:
+        return toChapterUpdateItems(cards);
+      default:
+        return toSimpleItems(cards);
+    }
+  }
+
+  /** One request for all three discover sections, cached for a short while. */
+  private async getHomePage(): Promise<CheerioAPI> {
+    const cache = this.homeCache;
+    if (cache !== undefined && Date.now() - cache.fetchedAt < HOME_CACHE_TTL_MS) return cache.$;
+
+    let pending = this.homeFetch;
+    if (pending === undefined) {
+      pending = (async () => {
+        const $ = await requestHtml(homeUrl());
+        this.homeCache = { fetchedAt: Date.now(), $ };
+        return $;
+      })();
+      this.homeFetch = pending;
+    }
+
+    try {
+      return await pending;
+    } finally {
+      if (this.homeFetch === pending) this.homeFetch = undefined;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Search
+  // ---------------------------------------------------------------------------
+
+  async getSearchResults(
+    query: SearchQuery<Metadata>,
+    metadata?: Metadata,
+    sortingOption?: SortingOption,
+  ): Promise<PagedResults<SearchResultItem>> {
+    void sortingOption;
+
+    const paging = readSearchPagingMetadata(metadata);
+    if (paging.completed) return { items: [] };
+    const page = paging.page ?? 1;
+    if (page > MAX_LISTING_PAGES) return { items: [] };
+
+    const title = query.title.trim();
+    const genre = readSearchMetadata(query.metadata).genre ?? "";
+    if (!title && !genre) return { items: [] };
+
+    // NOTE: a plain title search uses the WordPress search from the site brief
+    // (/?s=<q>&post_type=wp-manga, paged with &paged=N). A genre filter (or title+genre)
+    // only exists on the theme's own index filter, which takes genre_state[<id>]=include.
+    const url =
+      title && !genre
+        ? searchUrl(title, page)
+        : listingUrl({ page, query: title || undefined, genreIds: genre ? [genre] : undefined });
+
+    const $ = await requestHtml(url);
+    const items = toSearchResults(parseListingItems($));
+    if (items.length === 0) return { items: [], metadata: completedMetadata() };
+    if (!readListingPagination($).hasNext) return { items, metadata: completedMetadata() };
+    return { items, metadata: pageMetadata(page + 1) };
+  }
+
+  async getAdvancedSearchForm(query: SearchQuery<Metadata>): Promise<MadaraDexSearchForm> {
+    const genres = await this.getGenres();
+    return new MadaraDexSearchForm(genres, query);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Advanced search form data + Cloudflare bypass
+  // ---------------------------------------------------------------------------
+
+  /** Genre list for the advanced search form, cached in application state for a day. */
+  private async getGenres(): Promise<MadaraDexGenre[]> {
+    const cached = this.readGenresFromState();
+    if (cached !== undefined) return cached;
+
+    try {
+      const $ = await requestHtml(`${DOMAIN}/all/`);
+      const genres = parseGenres($);
+      if (genres.length > 0) {
+        const cache: MadaraDexGenreCache = { fetchedAt: Date.now(), genres };
+        Application.setState(cache, GENRES_STATE_KEY);
+      }
+      return genres;
+    } catch (error) {
+      // A Cloudflare challenge must reach the app so it can offer the bypass web view.
+      if (error instanceof CloudflareError) throw error;
+      // NOTE: 0.8 failed the whole search when the tag page was unavailable; the 0.9 form
+      // still works with title search / "Any", so degrade to an empty genre list.
+      console.log(
+        `[MadaraDex] failed to load the genre list: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return [];
+    }
+  }
+
+  private readGenresFromState(): MadaraDexGenre[] | undefined {
+    const state = Application.getState(GENRES_STATE_KEY);
+    if (!isPlainRecord(state)) return undefined;
+
+    const fetchedAt = state["fetchedAt"];
+    const cachedGenres = state["genres"];
+    if (typeof fetchedAt !== "number" || Date.now() - fetchedAt > GENRES_STATE_TTL_MS) return undefined;
+    if (!Array.isArray(cachedGenres)) return undefined;
+
+    const genres: MadaraDexGenre[] = [];
+    for (const entry of cachedGenres as unknown[]) {
+      if (!isPlainRecord(entry)) continue;
+      const id = entry["id"];
+      const title = entry["title"];
+      if (typeof id === "string" && id !== "" && typeof title === "string" && title !== "") {
+        genres.push({ id, title });
+      }
+    }
+    return genres.length > 0 ? genres : undefined;
+  }
+
+  /**
+   * Store every cookie the bypass web view produced: that includes the site's
+   * `mdx_ready` image-verification cookie and any Cloudflare cookies.
+   */
+  async cloudflareBypassCompleted(
+    _request: Request,
+    cookies: Cookie[],
+    _localStorage: Record<string, string>,
+  ): Promise<void> {
+    const now = Date.now();
+    for (const cookie of cookies) {
+      if (cookie.expires !== undefined && cookie.expires.getTime() <= now) continue;
+      this.cookieStorage.setCookie(cookie);
+    }
+  }
+}
+
+export const MadaraDex = new MadaraDexExtension();

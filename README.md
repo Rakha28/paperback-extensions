@@ -1,6 +1,8 @@
-# Paperback 0.9 extensions: Mangahub & McReader
+# Paperback 0.9 extensions
 
-Native [Paperback](https://paperback.moe) **0.9** extensions (TypeScript, `@paperback/types` 1.0.0-alpha.95), ported by **Rakha28** from the original 0.8 sources.
+Native [Paperback](https://paperback.moe) **0.9** extensions (TypeScript, `@paperback/types` 1.0.0-alpha.95),
+maintained by **Rakha28**. This repository carries the TypeScript sources of five sources; the installable
+repository is built by CI and served from the `gh-pages` branch.
 
 ## Install in the Paperback app
 
@@ -10,24 +12,54 @@ Repository URL:
 https://rakha28.github.io/paperback-extensions
 ```
 
-In Paperback, open the sources/extensions screen and add that repository URL (or open the URL above in a browser and tap **Add Repository to Paperback**).
+In Paperback, open the sources/extensions screen and add that repository URL (or open the URL above in a
+browser and tap **Add Repository to Paperback**).
 
 Deep link:
 
 ```
-paperback://addRepo?displayName=Mangahub%20%26%20McReader%20Extensions%20(0.9)&url=https%3A%2F%2Frakha28.github.io%2Fpaperback-extensions
+paperback://addRepo?displayName=Paperback%20Extensions%20(0.9)&url=https%3A%2F%2Frakha28.github.io%2Fpaperback-extensions
 ```
 
-Then install **Mangahub** and/or **McReader** from the repository.
+Then install any of the five sources from the repository.
 
-The repository root is served from the `gh-pages` branch (built bundles: `versioning.json`, `index.html`, `<Extension>/index.js`, `<Extension>/info.json`, `<Extension>/static/`).
+The repository root is served from the `gh-pages` branch (built bundles: `versioning.json`, `index.html`,
+`<Extension>/index.js`, `<Extension>/info.json`, `<Extension>/static/`).
 
 ## Sources
 
-| Extension | Site | Version | Features |
+| Extension | Site | Version | Notes |
 | --- | --- | --- | --- |
-| **Mangahub** | https://mangahub.io | 3.2.1 | chapters (newest first), discover sections + pagination, title/genre advanced search, `enc:v1` AES-GCM chapter decryption, `mhub_access` key refresh, Cloudflare bypass, placeholder cover for titles the site has no image for |
-| **McReader** | https://mcreader.net | 2.1.1 | chapters, discover sections, title/genre search, page resolution, Cloudflare bypass |
+| **HiperDex** | https://hiperdex.com (also served on hiperdex.tv) | 3.3.0 | New client-rendered tRPC SPA |
+| **MadaraDex** | https://madaradex.org | 3.3.0 | Custom `madaradex-reader` Madara theme |
+| **WebtoonXYZ** | https://www.webtoon.xyz | 3.3.0 | Standard WordPress Madara theme |
+| **Mangahub** | https://mangahub.io | 3.2.1 | GraphQL + `enc:v1` AES-GCM chapter decryption |
+| **McReader** | https://mcreader.net | 2.1.1 | Cheerio scraping |
+
+All five provide chapter lists (newest first), chapter pages, search, discover sections, and a Cloudflare
+bypass (403/503 raises `CloudflareError` so the app can open its bypass web view and then store the cookies).
+
+**HiperDex** — the site was relaunched as a client-rendered SPA with no server HTML; everything is read from
+its own tRPC API (`GET /api/trpc/<procedure>` with the site's build-time `x-cfg-auth` key, superjson framing).
+Discover sections: trending (day/week/month), recent updates, latest manga/manhwa/manhua, genres. Advanced
+search: multi-select genres, type, status, content rating, year. The API key is re-scraped from the site bundle
+and retried once if the site rotates it.
+
+**MadaraDex** — the site moved to `/title/<slug>/` with the custom `mdxr_*` theme, so stock-Madara selectors no
+longer work. Detail metadata comes from the theme's data attributes, the chapter list is server-paginated
+(`/title/<slug>/ajax/chapters/?mdxr_chapter_page=N`), the index/search use `mdxr_*` query parameters, and home
+has Hot Popular / New / Latest updates shelves.
+
+**WebtoonXYZ** — still a standard WordPress Madara install: numeric post ids, `/read/<slug>/` paths, the
+`/read/<slug>/ajax/chapters` chapter list (with a server-rendered fallback), `div.page-break` page images and
+`madara_load_more` home sections.
+
+**Mangahub** — GraphQL lists/search/details, chapters newest first, `enc:v1` AES-GCM chapter decryption via
+`@noble/ciphers` with the `mhub_access` key refresh flow, and a bundled placeholder cover for titles the site
+has no image for (the 0.9 app rejects an empty `imageUrl`).
+
+**McReader** — cheerio scraping of mcreader.net (currently redirecting to mgeko.cc), discover sections, title
+and genre search, page resolution.
 
 ## Build locally
 
@@ -37,27 +69,45 @@ npm run tsc
 npm run bundle
 ```
 
-The toolchain writes the installable repository to `bundles/`:
+The toolchain scans `src/<Name>/` (each folder needs `pbconfig.ts` and `main.ts`) and writes the installable
+repository to `bundles/`:
 
 ```
 bundles/
   versioning.json
   index.html
-  Mangahub/  (index.js, info.json, static/icon.png, static/placeholder.png)
-  McReader/  (index.js, info.json, static/icon.png)
+  HiperDex/   (index.js, info.json, static/icon.png)
+  MadaraDex/  (index.js, info.json, static/icon.png)
+  WebtoonXYZ/ (index.js, info.json, static/icon.png)
+  Mangahub/   (index.js, info.json, static/icon.png, static/placeholder.png)
+  McReader/   (index.js, info.json, static/icon.png)
 ```
 
 ## Publishing
 
-Every push to `main` runs GitHub Actions (see `.github/workflows/publish.yml`): it installs dependencies, typechecks, rebuilds the bundles and force-pushes them to the `gh-pages` branch, which is what GitHub Pages serves. No manual deploy step is needed.
+Every push to `main` runs GitHub Actions (see `.github/workflows/publish.yml`): it installs dependencies,
+typechecks, rebuilds the bundles and force-pushes `bundles/` to the `gh-pages` branch, which is what GitHub
+Pages serves. No manual deploy step is needed.
 
-The extension version in each `pbconfig.ts` is bumped for every published change so the app offers the update after the repository is refreshed.
+The extension version in each `pbconfig.ts` is bumped for every published change so the app offers the update
+after the repository is refreshed.
 
-## Notes
+## Notes and caveats
 
-- Both sites are Cloudflare-protected. If a request returns 403/503 the extension raises a Cloudflare error and the app opens a web view; completing the challenge stores the cookies.
-- Mangahub chapter pages may be AES-GCM encrypted (`enc:v1:...`); the extension fetches the per-chapter key from `/api/chapter-crypto` and decrypts locally with `@noble/ciphers`.
-- Some Mangahub titles (especially the New/Latest/Completed lists) have no cover on the site itself; those items use the generic placeholder image under `Mangahub/static/placeholder.png` instead of an empty image URL, which the 0.9 app rejects.
+- **Cloudflare.** All three 2026 sites are Cloudflare-protected. If a request returns 403/503 the extension
+  raises `CloudflareError` and the app opens a web view; completing the challenge stores the cookies.
+- **MadaraDex chapter images.** `cdn.madaradex.org` is guarded by the site's own Turnstile image-protection
+  plugin. Chapter pages expose the real image URLs in `data-mdx-protected-src`, and the extension returns them,
+  but the site only allows them after its JS completes a Turnstile check and sets an `mdx_ready` cookie. The
+  extension probes the first image and raises `CloudflareError` on 403 so the app's bypass web view can run that
+  check; `cloudflareBypassCompleted` stores the resulting cookies. Because the app's image loader does not use
+  extension interceptors, the images may still fail to render even though metadata, chapters, search and home
+  work. Treat chapter images on MadaraDex as best-effort until the app exposes per-image headers/cookies.
+- **HiperDex domain.** The site serves the same app on `hiperdex.com` and `hiperdex.tv` today; the extension
+  uses `hiperdex.com`. Change `DOMAIN` in `src/HiperDex/models.ts` if the canonical host changes.
+- **Live-site validation.** The development machine cannot reach the sites (ISP block), so the ports were
+  verified against each site's own current HTML (captured via archive/reader proxies) and, for HiperDex, its
+  own client bundle. Live drift remains the main residual risk.
 
 ## Author
 

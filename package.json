@@ -1,7 +1,7 @@
 {
-  "name": "Mangahub & McReader Extensions (0.9)",
-  "repositoryName": "Mangahub & McReader (0.9)",
-  "description": "Paperback 0.9 extensions for Mangahub and McReader",
+  "name": "Paperback Extensions (0.9)",
+  "repositoryName": "HiperDex, MadaraDex, WebtoonXYZ, Mangahub & McReader (0.9)",
+  "description": "Paperback 0.9 extensions for HiperDex, MadaraDex, WebtoonXYZ, Mangahub and McReader",
   "private": true,
   "type": "module",
   "scripts": {
