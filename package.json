@@ -1,0 +1,20 @@
+{
+  "name": "Mangahub & McReader Extensions (0.9)",
+  "repositoryName": "Mangahub & McReader (0.9)",
+  "description": "Paperback 0.9 extensions for Mangahub and McReader",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "tsc": "tsc",
+    "bundle": "paperback-cli bundle"
+  },
+  "devDependencies": {
+    "@paperback/toolchain": "^1.0.0-alpha.92",
+    "@paperback/types": "^1.0.0-alpha.92",
+    "typescript": "^7.0.2"
+  },
+  "dependencies": {
+    "cheerio": "^1.0.0",
+    "@noble/ciphers": "^1.3.0"
+  }
+}

@@ -1,0 +1,7 @@
+node_modules/
+bundles/
+dist/
+.build09/
+.recon/
+*.tsbuildinfo
+.env
