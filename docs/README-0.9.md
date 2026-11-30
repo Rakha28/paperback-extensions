@@ -89,3 +89,12 @@ MadaraDex home shelves failed to paginate in the app with `Can't find variable: 
 builders used `URLSearchParams`, which the Paperback JavaScript runtime does not provide (it worked in the Node test
 harness, which did). `listingUrl()`/`searchUrl()` now build query strings with `encodeURIComponent`; the harness no
 longer injects `URLSearchParams` so this class of bug fails in tests. MadaraDex 3.3.0 -> 3.3.1.
+
+## 3.3.2 ratings (2026-11-30)
+
+Source ratings are shown wherever the site publishes them. Discover/search card subtitles read the site's own
+rating markup (HiperDex tRPC `score`, MadaraDex `span.mdxr-card-rating`, WebtoonXYZ `div.meta-item.rating`,
+McReader `span.status`/`span.score`), and every detail page carries `MangaInfo.rating` plus a visible `Rating`
+row in `additionalInfo` (McReader reads `div.rating-star > strong`; the schema.org meta value on that page is a
+static placeholder and is ignored). Mangahub publishes no rating data, so it is unchanged (3.2.1). HiperDex
+3.3.1 -> 3.3.2, MadaraDex 3.3.2 -> 3.3.3, WebtoonXYZ 3.3.0 -> 3.3.1, McReader 2.1.1 -> 2.1.2.

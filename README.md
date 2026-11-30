@@ -30,11 +30,11 @@ The repository root is served from the `gh-pages` branch (built bundles: `versio
 
 | Extension | Site | Version | Notes |
 | --- | --- | --- | --- |
-| **HiperDex** | https://hiperdex.com (also served on hiperdex.tv) | 3.3.1 | New client-rendered tRPC SPA; accepts 0.8-era chapter ids |
-| **MadaraDex** | https://madaradex.org | 3.3.2 | Custom `madaradex-reader` Madara theme; resolves legacy numeric manga ids |
-| **WebtoonXYZ** | https://www.webtoon.xyz | 3.3.0 | Standard WordPress Madara theme |
+| **HiperDex** | https://hiperdex.com (also served on hiperdex.tv) | 3.3.2 | New client-rendered tRPC SPA; accepts 0.8-era chapter ids |
+| **MadaraDex** | https://madaradex.org | 3.3.3 | Custom `madaradex-reader` Madara theme; resolves legacy numeric manga ids |
+| **WebtoonXYZ** | https://www.webtoon.xyz | 3.3.1 | Standard WordPress Madara theme |
 | **Mangahub** | https://mangahub.io | 3.2.1 | GraphQL + `enc:v1` AES-GCM chapter decryption |
-| **McReader** | https://mcreader.net | 2.1.1 | Cheerio scraping |
+| **McReader** | https://mcreader.net | 2.1.2 | Cheerio scraping |
 
 All five provide chapter lists (newest first), chapter pages, search, discover sections, and a Cloudflare
 bypass (403/503 raises `CloudflareError` so the app can open its bypass web view and then store the cookies).

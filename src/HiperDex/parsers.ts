@@ -382,6 +382,20 @@ export function parseChapterPages(pages: ApiPage[] | null | undefined): string[]
   return entries.map((entry) => entry.url);
 }
 
+// --- rating / subtitle labels ---
+
+/** "4.3/5" for a positive score, otherwise "". */
+function scoreLabel(score: number | null | undefined): string {
+  return typeof score === "number" && Number.isFinite(score) && score > 0 ? `${score.toFixed(1)}/5` : "";
+}
+
+/** Join the non-empty parts of a subtitle with the source's bullet separator. */
+function joinLabels(parts: readonly (string | undefined)[]): string {
+  return parts
+    .filter((part): part is string => typeof part === "string" && part.trim() !== "")
+    .join(" \u2022 ");
+}
+
 // --- search ---
 
 export function parseSearchItems(hits: ApiSeries[] | null | undefined): SearchResultItem[] {
@@ -397,9 +411,8 @@ export function parseSearchItems(hits: ApiSeries[] | null | undefined): SearchRe
     const type = String(hit.type ?? "").trim().toLowerCase();
     if (type) bits.push(type.charAt(0).toUpperCase() + type.slice(1).replace(/_/g, " "));
     if (typeof hit.year === "number" && Number.isFinite(hit.year)) bits.push(String(hit.year));
-    if (typeof hit.score === "number" && Number.isFinite(hit.score) && hit.score > 0) {
-      bits.push(`${hit.score.toFixed(1)}/5`);
-    }
+    const score = scoreLabel(hit.score);
+    if (score) bits.push(score);
 
     items.push({
       mangaId: slug,
@@ -457,7 +470,7 @@ export function parseTrendingItems(
     if (!slug || !title || seen.has(slug)) continue;
     seen.add(slug);
 
-    const label = chapterLabel(row.latestChapter?.number);
+    const label = joinLabels([chapterLabel(row.latestChapter?.number), scoreLabel(row.score)]);
     const base = {
       mangaId: slug,
       imageUrl: resolveCoverUrl(row.coverUrl),
@@ -502,13 +515,13 @@ export function parseLatestItems(
     if (seen.has(key)) continue;
     seen.add(key);
 
-    const label = chapterLabel(chapterNumber);
+    const subtitle = joinLabels([chapterLabel(chapterNumber), scoreLabel(row.score)]);
     const publishDate = parseDate(newest.createdAt);
     const base = {
       mangaId: slug,
       imageUrl: resolveCoverUrl(row.seriesCoverUrl),
       title,
-      ...(label ? { subtitle: label } : {}),
+      ...(subtitle ? { subtitle } : {}),
     };
     items.push(
       itemType === "simpleCarouselItem"

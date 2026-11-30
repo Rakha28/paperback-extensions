@@ -31,6 +31,30 @@ const HOUR_MS = 3_600_000;
 const MINUTE_MS = 60_000;
 const SECOND_MS = 1_000;
 
+/** A Cheerio selection (the return type of `$("...", context)`). */
+type CheerioSelection = ReturnType<CheerioAPI>;
+
+/** "4.6/5", or "" when the card shows no usable rating. */
+function ratingLabel(rating: number | undefined): string {
+    if (rating === undefined || !Number.isFinite(rating) || rating <= 0) return "";
+    return `${rating.toFixed(1)}/5`;
+}
+
+/** Append the rating to a card subtitle; the base text stays exactly as it was. */
+function subtitleWithRating(base: string, rating: number | undefined): string {
+    const text = base.trim();
+    const label = ratingLabel(rating);
+    if (label === "") return text;
+    return text === "" ? label : `${text} \u2022 ${label}`;
+}
+
+/** Rating shown in a Madara card (`div.meta-item.rating span.score`, e.g. "4.1"), or undefined. */
+function parseCardRating(card: CheerioSelection): number | undefined {
+    const raw = card.find("div.meta-item.rating span.score").first().text().trim();
+    const value = Number.parseFloat(raw);
+    return Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
 /** 0.8 decode(): HTML entity decode through the 0.9 runtime. */
 export function decodeHtml(text: string): string {
     return Application.decodeHTMLEntities(text);
@@ -246,8 +270,8 @@ function parseRating($: CheerioAPI): number | undefined {
     return undefined;
 }
 
-/** Type / Release rows shown in MangaInfo.additionalInfo. */
-function parseAdditionalInfo($: CheerioAPI): Record<string, string> | undefined {
+/** Type / Release / Rating rows shown in MangaInfo.additionalInfo. */
+function parseAdditionalInfo($: CheerioAPI, rating?: number): Record<string, string> | undefined {
     const additionalInfo: Record<string, string> = {};
     for (const element of $("div.post-content_item").toArray()) {
         const item = $(element);
@@ -257,6 +281,7 @@ function parseAdditionalInfo($: CheerioAPI): Record<string, string> | undefined 
         if (heading.includes("type")) additionalInfo["Type"] = value;
         else if (heading.includes("release")) additionalInfo["Release"] = value;
     }
+    if (rating !== undefined && Number.isFinite(rating)) additionalInfo["Rating"] = `${rating.toFixed(1)} / 5`;
     return Object.keys(additionalInfo).length > 0 ? additionalInfo : undefined;
 }
 
@@ -277,7 +302,7 @@ export function parseMangaDetails($: CheerioAPI, mangaId: string): SourceManga {
     const thumbnailUrl = getImageSrc($("div.summary_image img").first());
     const tags = parseGenreTags($);
     const rating = parseRating($);
-    const additionalInfo = parseAdditionalInfo($);
+    const additionalInfo = parseAdditionalInfo($, rating);
 
     return {
         mangaId,
@@ -386,7 +411,8 @@ export function parseSearchItems($: CheerioAPI): RawSearchItem[] {
         const title = titleAttr !== "" ? titleAttr : titleText;
         if (title === "") continue;
 
-        const subtitle = decodeHtml(card.find("span.font-meta.chapter").first().text().trim());
+        const chapterLabel = decodeHtml(card.find("span.font-meta.chapter").first().text().trim());
+        const subtitle = subtitleWithRating(chapterLabel, parseCardRating(card));
         items.push({
             slug,
             path,
@@ -413,7 +439,8 @@ export function parseArchiveItems($: CheerioAPI): RawArchiveItem[] {
         const path = pathSegmentBeforeLast(href);
         const postIdRaw = card.find("[data-post-id]").first().attr("data-post-id") ?? card.attr("data-post-id");
         const postId = postIdRaw !== undefined && /^\d+$/.test(postIdRaw.trim()) ? postIdRaw.trim() : undefined;
-        const subtitle = decodeHtml(card.find("span.font-meta.chapter").first().text().trim());
+        const chapterLabel = decodeHtml(card.find("span.font-meta.chapter").first().text().trim());
+        const subtitle = subtitleWithRating(chapterLabel, parseCardRating(card));
         const imageUrl = getImageSrc(card.find("img").first());
         if (postId === undefined && slug === "") continue;
         if (postId !== undefined && seen.has(postId)) continue;

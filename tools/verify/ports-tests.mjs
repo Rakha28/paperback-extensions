@@ -183,7 +183,7 @@ function findSelectRow(sections, optionTitle) {
   return null;
 }
 
-async function assertDiscoverSections(ext, label) {
+async function assertDiscoverSections(ext, label, expectations = {}) {
   const sections = await checkAsync(label + ": getDiscoverSections()", async () => {
     const value = await ext.getDiscoverSections();
     assert(Array.isArray(value) && value.length > 0, "expected at least one discover section");
@@ -198,6 +198,7 @@ async function assertDiscoverSections(ext, label) {
     }
     return sections.map((section) => section.id);
   });
+  const subtitles = [];
   for (const section of sections) {
     const page = await checkAsync(label + ": getDiscoverSectionItems('" + section.id + "')", async () => {
       const value = await ext.getDiscoverSectionItems(section, undefined);
@@ -208,9 +209,22 @@ async function assertDiscoverSections(ext, label) {
     if (page) {
       check(label + ": discover items for '" + section.id + "' are valid", () => {
         assertDiscoverItems(page.items);
+        for (const item of page.items) {
+          if (typeof item.subtitle === "string" && item.subtitle.trim() !== "") {
+            subtitles.push({ section: section.id, subtitle: item.subtitle.trim() });
+          }
+        }
         return page.items.length;
       });
     }
+  }
+  if (expectations.ratingSubtitle === true || expectations.ratingSubtitle === "all") {
+    check(label + ": discover subtitles carry the site rating", () => {
+      const rated = subtitles.filter((entry) => entry.subtitle.endsWith("/5"));
+      const ok = expectations.ratingSubtitle === "all" ? subtitles.length > 0 && rated.length === subtitles.length : rated.length > 0;
+      assert(ok, "rating labels are missing from discover subtitles: " + JSON.stringify(subtitles.slice(0, 8)));
+      return rated.slice(0, 3);
+    });
   }
 }
 
@@ -490,6 +504,8 @@ export async function verifyHiperDex(bundlePath) {
         tags.every((tag) => typeof tag.id === "string" && tag.id.length > 0),
         "every Tag.id must be a non-empty string: " + JSON.stringify(tags.map((tag) => tag.id)),
       );
+      assert(typeof info.rating === "number" && info.rating > 0, "MangaInfo.rating from series.score, got " + JSON.stringify(info.rating));
+      assertIncludes(String(info.additionalInfo?.Rating ?? ""), "/ 5", "additionalInfo Rating");
       return titles;
     });
 
@@ -692,7 +708,7 @@ export async function verifyHiperDex(bundlePath) {
 
   }
 
-  await assertDiscoverSections(ext, "HiperDex");
+  await assertDiscoverSections(ext, "HiperDex", { ratingSubtitle: true });
   await assertHiperDexScrollMore(ext);
 
   const form = await checkAsync("HiperDex: getAdvancedSearchForm()", async () => {
@@ -747,6 +763,10 @@ export async function verifyHiperDex(bundlePath) {
       const call = lastCall(fixture.state.calls, "search.query");
       assert(call, "search.query was never requested");
       assertEqual(call.input.q, "solo", "search.query input.q");
+      assert(
+        search.items.some((item) => typeof item.subtitle === "string" && item.subtitle.trim().endsWith("/5")),
+        "no search subtitle carries a rating label: " + JSON.stringify(search.items.slice(0, 3).map((item) => item.subtitle)),
+      );
       return search.items.map((item) => item.mangaId);
     });
   }
@@ -814,6 +834,8 @@ export async function verifyMadaraDex(bundlePath) {
       assert(author.indexOf("HARU") !== -1, "author should include HARU, got " + JSON.stringify(author));
       assert(author.indexOf("Kestrel orc") !== -1, "author should include the second author Kestrel orc, got " + JSON.stringify(author));
       assertIncludes(String(info.artist ?? ""), "Ottugi", "artist");
+      assertEqual(info.rating, 4.7, "MangaInfo.rating from .mdxr-title-stats[data-rating-value]");
+      assertIncludes(String(info.additionalInfo?.Rating ?? ""), "4.7 / 5", "additionalInfo Rating");
       const tags = (info.tagGroups ?? []).flatMap((group) => group.tags ?? []);
       const titles = tags.map((tag) => tag.title);
       for (const genre of MADARADEX_GENRES) {
@@ -1099,6 +1121,10 @@ export async function verifyMadaraDex(bundlePath) {
         search.items.some((item) => item.mangaId === "holy-slave"),
         "the first captured search result (holy-slave) is missing: " + JSON.stringify(search.items.map((item) => item.mangaId)),
       );
+      assert(
+        search.items.some((item) => typeof item.subtitle === "string" && item.subtitle.trim().endsWith("/5")),
+        "no search subtitle carries a rating label: " + JSON.stringify(search.items.slice(0, 3).map((item) => item.subtitle)),
+      );
       const request = runtime.requests.find((candidate) => /[?&]s=secret/.test(candidate.url));
       assert(request, "no search request containing s=secret was recorded");
       assertIncludes(String(request.url), "post_type=wp-manga", "search request must target wp-manga posts");
@@ -1108,7 +1134,7 @@ export async function verifyMadaraDex(bundlePath) {
 
   await assertAdvancedSearchFormRoundTrip(ext, runtime, "MadaraDex", /genre/i);
 
-  await assertDiscoverSections(ext, "MadaraDex");
+  await assertDiscoverSections(ext, "MadaraDex", { ratingSubtitle: true });
   await assertMadaraDexScrollMore(ext, runtime);
 
   check("MadaraDex: all requests matched a modelled fixture route", () => {
@@ -1209,6 +1235,8 @@ export async function verifyWebtoonXYZ(bundlePath) {
         assert(titles.indexOf(genre) !== -1, "missing genre " + genre + " in " + JSON.stringify(titles));
       }
       assert(tags.every((tag) => typeof tag.id === "string" && tag.id.length > 0), "every Tag.id must be non-empty");
+      assertEqual(info.rating, 4.6, "MangaInfo.rating from the Rating row");
+      assertIncludes(String(info.additionalInfo?.Rating ?? ""), "4.6 / 5", "additionalInfo Rating");
       return { title: info.primaryTitle, genres: titles };
     });
 
@@ -1299,6 +1327,10 @@ export async function verifyWebtoonXYZ(bundlePath) {
         WEBTOON_SEARCH_FIRST_IMAGE,
         "search image must come from img[data-src], not the dflazy placeholder",
       );
+      assert(
+        search.items.some((item) => typeof item.subtitle === "string" && item.subtitle.trim().endsWith("/5")),
+        "no search subtitle carries a rating label: " + JSON.stringify(search.items.slice(0, 3).map((item) => item.subtitle)),
+      );
       const request = runtime.requests.find((candidate) => /[?&]s=secret/.test(candidate.url));
       assert(request, "no search request containing s=secret was recorded");
       assertIncludes(String(request.url), "post_type=wp-manga", "search request must target wp-manga posts");
@@ -1308,7 +1340,7 @@ export async function verifyWebtoonXYZ(bundlePath) {
 
   await assertAdvancedSearchFormRoundTrip(ext, runtime, "WebtoonXYZ", /webtoon-genre\/action/);
 
-  await assertDiscoverSections(ext, "WebtoonXYZ");
+  await assertDiscoverSections(ext, "WebtoonXYZ", { ratingSubtitle: "all" });
   await assertWebtoonScrollMore(ext, runtime);
 
   check("WebtoonXYZ: all requests matched a modelled fixture route", () => {

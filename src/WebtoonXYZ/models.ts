@@ -94,6 +94,8 @@ export type RawSearchItem = {
     title: string;
     imageUrl: string;
     subtitle?: string;
+    /** Card rating out of 5 when the markup carries one, otherwise undefined. */
+    rating?: number;
 };
 
 /**
@@ -107,6 +109,8 @@ export type RawArchiveItem = {
     title: string;
     imageUrl: string;
     subtitle?: string;
+    /** Card rating out of 5 when the markup carries one, otherwise undefined. */
+    rating?: number;
 };
 
 /** Narrow an unknown/state value to a plain JSON object without using any. */

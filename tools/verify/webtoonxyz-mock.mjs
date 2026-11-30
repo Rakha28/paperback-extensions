@@ -99,6 +99,7 @@ function sectionRows(metaKey, metaValue) {
       '<img width="175" height="238" data-src="' + cover + '" src="' + DOMAIN + '/wp-content/themes/madara/images/dflazy.jpg" class="img-responsive lazyload" alt="' + title + '">' +
       "</a></div>" +
       '<div class="item-summary"><div class="post-title font-title"><h3 class="h5"><a href="' + DOMAIN + "/read/" + slug + '/">' + title + "</a></h3></div>" +
+      '<div class="meta-item rating"><div class="post-total-rating allow_vote"><span class="score font-meta total_votes">4.' + (index % 5) + '</span></div></div>' +
       '<div class="meta-item"><span class="font-meta chapter">Chapter ' + (index + 11) + "</span></div></div></div>"
     );
   });

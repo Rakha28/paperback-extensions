@@ -9,6 +9,7 @@ export const mangaPage = `<!DOCTYPE html><html><body>
 Ten years ago, the gates opened. Hunters fight &amp; monsters.</p>
 <div class="categories"><ul><li>Action</li><li>Fantasy</li><li>Supernatural</li></ul></div>
 <div class="header-stats"><span>Ongoing</span><small>Status</small></div>
+<div class="rating-star" itemprop="aggregateRating"><span class="star-wrap"></span><strong>4.4<span style="font-size:12px"> (240)</span></strong></div>
 </body></html>`;
 
 export const chaptersPage = `<!DOCTYPE html><html><body>
@@ -29,7 +30,7 @@ export const readerPage = `<!DOCTYPE html><html><body>
 
 const novelItem = (id, title, chapters, image) => `
   <li class="novel-item">
-    <a href="/manga/${id}/"><img alt="${title}" data-src="${image}"></a>
+    <a href="/manga/${id}/"><img alt="${title}" data-src="${image}"><span class="status">4.3</span></a>
     <h4 class="novel-title">${title}</h4>
     <div class="novel-stats"><strong>Chapter ${chapters}</strong><span>update 2 hours</span></div>
   </li>`;

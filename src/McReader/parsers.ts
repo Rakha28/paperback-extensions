@@ -34,6 +34,38 @@ function lastPathSegment(href: string | undefined): string {
     return href?.replace(/\/$/, "").split("/").pop() ?? "";
 }
 
+/** Card rating label ("4.6/5"), or "" when the card shows none. */
+function ratingLabel(rating: number | undefined): string {
+    if (rating === undefined || !Number.isFinite(rating) || rating <= 0) return "";
+    return `${rating.toFixed(1)}/5`;
+}
+
+/**
+ * Star rating on a listing card, or undefined when the card carries none.
+ *
+ * The browse/search rows and the older sliders put the number in `span.status` next to a star
+ * icon; the latest-updates rows reuse `span.status` for the non-numeric "Hot" badge and keep the
+ * rating in `span.score`.
+ */
+function parseCardRating($: CheerioAPI, row: ReturnType<CheerioAPI>): number | undefined {
+    for (const selector of ["span.score", "span.status"]) {
+        const node = $(selector, row).first();
+        if (node.length === 0) continue;
+        const match = /(\d+(?:\.\d+)?)/.exec(node.text());
+        if (match?.[1] === undefined) continue;
+        const rating = Number.parseFloat(match[1]);
+        if (Number.isFinite(rating) && rating > 0 && rating <= 5) return rating;
+    }
+    return undefined;
+}
+
+/** Card subtitle with the site rating appended ("Chapter 12 • 4.6/5"). */
+function withRating(subtitle: string, rating: number | undefined): string {
+    const label = ratingLabel(rating);
+    if (label === "") return subtitle;
+    return subtitle === "" ? label : `${subtitle} • ${label}`;
+}
+
 /** Build a Date from the first two comma separated pieces of a `datetime` attribute. */
 function parseChapterDate(datetime: string | undefined): Date | undefined {
     if (!datetime) return undefined;
@@ -83,6 +115,15 @@ export function parseMangaDetails($: CheerioAPI, mangaId: string): SourceManga {
             break;
     }
 
+    // The widget renders "<strong>4.1 (240)</strong>"; the sibling meta ratingValue is a static
+    // placeholder, so read the visible number instead.
+    let rating: number | undefined;
+    const ratingMatch = /(\d+(?:\.\d+)?)/.exec($("div.rating-star > strong").first().text());
+    if (ratingMatch?.[1] !== undefined) {
+        const value = Number.parseFloat(ratingMatch[1]);
+        if (Number.isFinite(value) && value > 0) rating = value;
+    }
+
     return {
         mangaId,
         mangaInfo: {
@@ -94,6 +135,8 @@ export function parseMangaDetails($: CheerioAPI, mangaId: string): SourceManga {
             artist: author,
             status,
             contentRating: ContentRating.MATURE,
+            rating,
+            additionalInfo: rating !== undefined ? { Rating: `${rating.toFixed(1)} / 5` } : undefined,
             tagGroups: [{ id: "genres", title: "Genres", tags }],
             shareUrl: `${DOMAIN}/manga/${mangaId}`,
         },
@@ -170,14 +213,14 @@ export function parseMostViewedItems($: CheerioAPI): ProminentCarouselItem[] {
         const image = row.find("img").first();
         const title = image.attr("alt") ?? "";
         const mangaId = lastPathSegment($("a", row).attr("href"));
-        const subtitle = $("span.status", row).text().trim();
+        const label = ratingLabel(parseCardRating($, row));
         if (!mangaId || !title) continue;
         items.push({
             type: "prominentCarouselItem",
             mangaId,
             imageUrl: resolveUrl(image.attr("data-src") ?? ""),
             title: decode(title),
-            subtitle: `${decode(subtitle)} Stars`,
+            ...(label !== "" ? { subtitle: label } : {}),
         });
     }
     return items;
@@ -191,12 +234,14 @@ export function parseNewItems($: CheerioAPI): SimpleCarouselItem[] {
         const image = row.find("img").first();
         const title = $("h4.novel-title", row).text().trim();
         const mangaId = lastPathSegment($("a", row).attr("href"));
+        const label = ratingLabel(parseCardRating($, row));
         if (!mangaId || !title) continue;
         items.push({
             type: "simpleCarouselItem",
             mangaId,
             imageUrl: resolveUrl(image.attr("data-src") ?? ""),
             title: decode(title),
+            ...(label !== "" ? { subtitle: label } : {}),
         });
     }
     return items;
@@ -217,7 +262,7 @@ export function parseUpdatedItems($: CheerioAPI): SimpleCarouselItem[] {
             mangaId,
             imageUrl: resolveUrl(image.attr("data-src") ?? ""),
             title: decode(title),
-            subtitle: `${decode(subtitle)} ago`,
+            subtitle: withRating(`${decode(subtitle)} ago`, parseCardRating($, row)),
         });
     }
     return items;
@@ -244,7 +289,7 @@ function parseNovelItems($: CheerioAPI, dedupe: boolean): McReaderListItem[] {
         const chapterText = $("div.novel-stats > strong", row).text().trim();
         const chapNumMatch = chapterText.match(/(\d+\.?\d?)+/);
         const chapNum = chapNumMatch?.[1] ? Number(chapNumMatch[1]) : 0;
-        const subtitle = chapNum ? `Chapter ${chapNum}` : "Chapter N/A";
+        const subtitle = withRating(chapNum ? `Chapter ${chapNum}` : "Chapter N/A", parseCardRating($, row));
 
         if (!mangaId || !title) continue;
         if (dedupe && collectedIds.includes(mangaId)) continue;

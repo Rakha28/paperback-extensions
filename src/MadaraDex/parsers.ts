@@ -249,6 +249,7 @@ export function parseMangaDetails($: CheerioAPI, mangaId: string): SourceManga {
   if (seriesType) additionalInfo["Type"] = seriesType;
   const publishedAt = $("[data-badge-row][data-published-at]").first().attr("data-published-at");
   if (publishedAt) additionalInfo["Published"] = publishedAt.slice(0, 10);
+  if (rating !== undefined && Number.isFinite(rating)) additionalInfo["Rating"] = `${rating.toFixed(1)} / 5`;
 
   return {
     mangaId,
@@ -433,12 +434,37 @@ export function parseChapterDetails(
   return { id: chapterId, mangaId, pages };
 }
 
+/** "4.6/5", or "" when the card shows no usable rating. */
+function ratingLabel(rating: number | undefined): string {
+  if (rating === undefined || !Number.isFinite(rating) || rating <= 0) return "";
+  return `${rating.toFixed(1)}/5`;
+}
+
+/** Append the rating to a card subtitle; the base text stays exactly as it was. */
+export function withRating(text: string, rating: number | undefined): string {
+  const base = text.trim();
+  const label = ratingLabel(rating);
+  if (label === "") return base;
+  return base === "" ? label : `${base} \u2022 ${label}`;
+}
+
+/** Rating carried by `span.mdxr-card-rating` (aria-label "Rating 5.0 out of 5", visible text "5.0"). */
+function parseCardRating(card: CheerioSelection): number | undefined {
+  const element = card.find("span.mdxr-card-rating").first();
+  const label = element.attr("aria-label") ?? "";
+  const fromLabel = /([0-9]+(?:\.[0-9]+)?)\s*out of\s*5/i.exec(label)?.[1];
+  const raw = fromLabel ?? element.text().trim();
+  const value = Number.parseFloat(raw);
+  return Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
 /** One parsed listing/search/home card, before it is mapped to a 0.9 item type. */
 export type MadaraDexCardItem = {
   mangaId: string;
   title: string;
   imageUrl: string;
   subtitle: string;
+  rating?: number;
   chapterId?: string;
   chapterTitle?: string;
   publishDate?: Date;
@@ -475,12 +501,14 @@ function parseCard($: CheerioAPI, card: CheerioSelection): MadaraDexCardItem | u
 
   const chapterCount = decode(card.find("p.mdxr-card-count").first().text().trim());
   const typeBadge = decode(card.find(".mdxr-type-badge").first().text().trim());
+  const rating = parseCardRating(card);
 
   return {
     mangaId,
     title,
     imageUrl,
     subtitle: chapterTitle || chapterCount || typeBadge,
+    rating,
     chapterId: chapterId || undefined,
     chapterTitle: chapterTitle || undefined,
     publishDate,
@@ -510,7 +538,7 @@ export function toSearchResults(cards: readonly MadaraDexCardItem[]): SearchResu
     mangaId: card.mangaId,
     title: card.title,
     imageUrl: card.imageUrl,
-    subtitle: card.subtitle,
+    subtitle: withRating(card.subtitle, card.rating),
   }));
 }
 
@@ -520,7 +548,7 @@ export function toSimpleItems(cards: readonly MadaraDexCardItem[]): SimpleCarous
     mangaId: card.mangaId,
     imageUrl: card.imageUrl,
     title: card.title,
-    subtitle: card.subtitle,
+    subtitle: withRating(card.subtitle, card.rating),
   }));
 }
 
@@ -530,7 +558,7 @@ export function toProminentItems(cards: readonly MadaraDexCardItem[]): Prominent
     mangaId: card.mangaId,
     imageUrl: card.imageUrl,
     title: card.title,
-    subtitle: card.subtitle,
+    subtitle: withRating(card.subtitle, card.rating),
   }));
 }
 
@@ -544,7 +572,7 @@ export function toChapterUpdateItems(cards: readonly MadaraDexCardItem[]): Disco
         chapterId: card.chapterId,
         imageUrl: card.imageUrl,
         title: card.title,
-        subtitle: card.chapterTitle ?? card.subtitle,
+        subtitle: withRating(card.chapterTitle ?? card.subtitle, card.rating),
         publishDate: card.publishDate,
       };
       return item;
@@ -554,7 +582,7 @@ export function toChapterUpdateItems(cards: readonly MadaraDexCardItem[]): Disco
       mangaId: card.mangaId,
       imageUrl: card.imageUrl,
       title: card.title,
-      subtitle: card.subtitle,
+      subtitle: withRating(card.subtitle, card.rating),
     };
   });
 }
@@ -590,7 +618,7 @@ export function parsePopularItems($: CheerioAPI): ProminentCarouselItem[] {
 
     const rank = decode(card.find(".mdxr-popular-rank").first().text().trim());
     const type = decode(card.find(".mdxr-popular-type").first().text().trim());
-    const subtitle = [rank, type].filter((part) => part !== "").join(" · ") || base.subtitle;
+    const subtitle = withRating([rank, type].filter((part) => part !== "").join(" · ") || base.subtitle, base.rating);
     items.push({
       type: "prominentCarouselItem",
       mangaId: base.mangaId,
