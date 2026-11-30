@@ -21,7 +21,7 @@ import type McReaderConfig from "./pbconfig";
 import { McReaderSearchForm } from "./forms";
 import {
     DISCOVER_CACHE_TTL_MS,
-    DISCOVER_FILTERS,
+    DISCOVER_SORTS,
     DOMAIN,
     GENRES_STATE_KEY,
     GENRES_STATE_TTL_MS,
@@ -32,18 +32,16 @@ import {
     readSearchMetadata,
     type McReaderGenre,
 } from "./models";
-import { McReaderInterceptor, requestHtml } from "./network";
+import { McReaderInterceptor, requestBrowseData, requestHtml } from "./network";
 import {
-    isLastPage,
+    parseBrowseData,
     parseChapterDetails,
     parseChapters,
     parseGenres,
     parseMangaDetails,
     parseMostViewedItems,
     parseNewItems,
-    parseSearchItems,
     parseUpdatedItems,
-    parseViewMoreItems,
 } from "./parsers";
 
 export class McReaderExtension implements ExtensionImpl<typeof McReaderConfig> {
@@ -98,8 +96,8 @@ export class McReaderExtension implements ExtensionImpl<typeof McReaderConfig> {
         section: DiscoverSection,
         metadata?: Metadata,
     ): Promise<PagedResults<DiscoverSectionItem>> {
-        const filter = DISCOVER_FILTERS[section.id];
-        if (filter === undefined) {
+        const sort = DISCOVER_SORTS[section.id];
+        if (sort === undefined) {
             return { items: [] };
         }
 
@@ -109,11 +107,23 @@ export class McReaderExtension implements ExtensionImpl<typeof McReaderConfig> {
         }
 
         if (paging.page !== undefined) {
-            const $ = await requestHtml(`${DOMAIN}/browse-comics/?results=${paging.page}&filter=${filter}`);
-            const items = parseViewMoreItems($);
-            // NOTE: 0.8 returned undefined metadata on the last page; 0.9's flag is explicit and the
-            // follow-up call (completed === true) yields an empty page.
-            if (isLastPage($)) {
+            // NOTE: the redesigned browse page renders its grid from this JSON endpoint, so view-more
+            // pages come from there; the old /browse-comics/?results=N HTML page is now an empty shell.
+            const browse = parseBrowseData(await requestBrowseData({ sort, page: paging.page }));
+            const itemType: "prominentCarouselItem" | "simpleCarouselItem" =
+                section.id === "most_viewed" ? "prominentCarouselItem" : "simpleCarouselItem";
+            const items: DiscoverSectionItem[] = browse.items.map((item) => {
+                const base = {
+                    mangaId: item.mangaId,
+                    title: item.title,
+                    imageUrl: item.imageUrl,
+                    ...(item.subtitle !== undefined && item.subtitle !== "" ? { subtitle: item.subtitle } : {}),
+                };
+                return itemType === "prominentCarouselItem"
+                    ? { type: "prominentCarouselItem", ...base }
+                    : { type: "simpleCarouselItem", ...base };
+            });
+            if (paging.page >= browse.numPages) {
                 return { items, metadata: completedMetadata() };
             }
             return { items, metadata: pageMetadata(paging.page + 1) };
@@ -134,22 +144,20 @@ export class McReaderExtension implements ExtensionImpl<typeof McReaderConfig> {
         if (paging.completed) return { items: [] };
         const page = paging.page ?? 1;
         const title = query.title.trim();
-
-        if (title) {
-            const $ = await requestHtml(`${DOMAIN}/search/?search=${encodeURIComponent(title)}`);
-            const items = parseSearchItems($);
-            // NOTE: 0.8 never sent the page number on title searches (the URL has no results
-            // parameter), so paging would re-fetch page 1 forever. A title search is one page.
-            return { items };
-        }
-
         const genre = readSearchMetadata(query.metadata).genre ?? "";
-        const $ = await requestHtml(
-            `${DOMAIN}/browse-comics?genre=${encodeURIComponent(genre)}&results=${page}`,
+        if (title === "" && genre === "") return { items: [] };
+
+        // NOTE: the site's /search/ page has no pagination markup at all and ignores &page, so
+        // title searches used to stop after one page. The JSON browse endpoint pages every query.
+        const browse = parseBrowseData(
+            await requestBrowseData({
+                page,
+                ...(title !== "" ? { q: title } : {}),
+                ...(genre !== "" ? { include_genres: genre } : {}),
+            }),
         );
-        const items = parseSearchItems($);
-        if (isLastPage($)) return { items };
-        return { items, metadata: pageMetadata(page + 1) };
+        if (browse.items.length === 0 || page >= browse.numPages) return { items: browse.items };
+        return { items: browse.items, metadata: pageMetadata(page + 1) };
     }
 
     async getAdvancedSearchForm(query: SearchQuery<Metadata>): Promise<McReaderSearchForm> {

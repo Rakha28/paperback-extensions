@@ -50,30 +50,38 @@ export const jumboPage = `<!DOCTYPE html><html><body>
 </ul>
 </body></html>`;
 
-export const browsePage = (page, lastPage, prefix) => `<!DOCTYPE html><html><body>
-<ul class="novel-list">
-  ${novelItem(prefix + "-1", "Browse Item One", 10 + page, "https://cdn.mgeko.cc/covers/b1.jpg")}
-  ${novelItem(prefix + "-2", "Browse Item Two", 3, "/covers/b2.jpg")}
-</ul>
-<div class="mg-pagination-table">${page} / ${lastPage}</div>
-</body></html>`;
-
+/** Genre chips still come from the legacy /browse-comics HTML page. */
 export const genresPage = `<!DOCTYPE html><html><body>
 <div class="genre-select-i"><label for="action">Action</label></div>
 <div class="genre-select-i"><label for="fantasy">Fantasy</label></div>
 <div class="genre-select-i"><label for="romance">Romance</label></div>
 </body></html>`;
 
-export const searchPage = `<!DOCTYPE html><html><body>
-<ul class="novel-list">
-  ${novelItem("search-1", "Searched One", 5, "https://cdn.mgeko.cc/covers/s1.jpg")}
-  ${novelItem("search-2", "Searched Two", 2, "/covers/s2.jpg")}
-</ul>
-<div class="mg-pagination-table">1 / 2</div>
-</body></html>`;
+/** One card of the redesigned browse grid (the JSON endpoint returns this markup). */
+const comicCard = (id, title, image, rating) => `
+  <article class="comic-card">
+    <a class="comic-card__cover" href="/manga/${id}/"><img src="${image}" alt="${title}"></a>
+    <div class="comic-card__content">
+      <h3 class="comic-card__title"><a href="/manga/${id}/">${title}</a></h3>
+      <p class="comic-card__description">Description for ${title}</p>
+      <div class="comic-card__meta"><span class="comic-card__stat comic-card__stat--rating">\u2b50 ${rating}</span></div>
+      <a class="comic-card__button" href="/manga/${id}/">Read Now</a>
+    </div>
+  </article>`;
+
+/** `/browse-comics/data/` JSON body: {results_html, pagination_html, total_results, page, num_pages}. */
+export const browseData = (cards, page, numPages) =>
+  JSON.stringify({
+    results_html: cards.map((card) => comicCard(card[0], card[1], card[2], card[3])).join("\n"),
+    // The live endpoint leaks broken Django tags here; the extension must not parse it.
+    pagination_html: "<nav class=\"browse-pagination\">{% elif num &lt;= 2 %}</nav>",
+    total_results: cards.length * numPages,
+    page,
+    num_pages: numPages,
+  });
 
 export function createMcReaderHandlers() {
-  const state = { jumboHits: 0, browseHits: 0, searchHits: 0, genresHits: 0 };
+  const state = { jumboHits: 0, browseHits: 0, searchHits: 0, genreHits: 0, genresHits: 0 };
   const urlOf = (req) => new URL(req.url);
 
   return {
@@ -100,25 +108,41 @@ export function createMcReaderHandlers() {
         body: () => { state.jumboHits += 1; return jumboPage; },
       },
       {
-        name: "browse",
-        match: (req) => req.url.startsWith(DOMAIN + "/browse-comics"),
+        name: "browse-data",
+        match: (req) => req.url.startsWith(DOMAIN + "/browse-comics/data/"),
         body: (req) => {
           const url = urlOf(req);
-          const filter = url.searchParams.get("filter");
-          const genre = url.searchParams.get("genre");
-          if (filter || genre) {
-            state.browseHits += 1;
-            const page = Number(url.searchParams.get("results") ?? "1");
-            return browsePage(page, 2, (filter ?? "genre-" + (genre ?? "")).toLowerCase());
+          const page = Math.max(1, Number(url.searchParams.get("page") ?? "1") || 1);
+          const query = (url.searchParams.get("q") ?? "").trim();
+          const genre = (url.searchParams.get("include_genres") ?? "").trim();
+          const sort = (url.searchParams.get("sort") ?? "latest").trim();
+          const numPages = 2;
+          if (query !== "") {
+            state.searchHits += 1;
+            return browseData([
+              ["search-1", "Searched One", "https://cdn.mgeko.cc/covers/s1.jpg", "4.3"],
+              ["search-2", "Searched Two", "/covers/s2.jpg", "4.1"],
+            ], page, numPages);
           }
-          state.genresHits += 1;
-          return genresPage;
+          if (genre !== "") {
+            state.genreHits += 1;
+            const prefix = "genre-" + genre.toLowerCase();
+            return browseData([
+              [prefix + "-1", "Genre One", "https://cdn.mgeko.cc/covers/g1.jpg", "4.4"],
+              [prefix + "-2", "Genre Two", "https://cdn.mgeko.cc/covers/g2.jpg", "4.0"],
+            ], page, numPages);
+          }
+          state.browseHits += 1;
+          return browseData([
+            [sort + "-1", "Browse One", "https://cdn.mgeko.cc/covers/b1.jpg", "4.6"],
+            [sort + "-2", "Browse Two", "/covers/b2.jpg", "4.2"],
+          ], page, numPages);
         },
       },
       {
-        name: "search",
-        match: (req) => req.url.startsWith(DOMAIN + "/search/"),
-        body: () => { state.searchHits += 1; return searchPage; },
+        name: "browse-genres",
+        match: (req) => req.url === DOMAIN + "/browse-comics" || req.url === DOMAIN + "/browse-comics/",
+        body: () => { state.genresHits += 1; return genresPage; },
       },
     ],
   };

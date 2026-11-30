@@ -4,7 +4,7 @@ import { CloudflareError, PaperbackInterceptor } from "@paperback/types";
 import type { Request, Response } from "@paperback/types";
 import * as cheerio from "cheerio";
 import type { CheerioAPI } from "cheerio";
-import { DOMAIN } from "./models";
+import { BROWSE_DATA_URL, DOMAIN, type McReaderBrowseData } from "./models";
 
 /**
  * Replaces the 0.8 requestManager interceptor: every request carries the site referer and the
@@ -51,4 +51,47 @@ export async function requestHtml(url: string): Promise<CheerioAPI> {
 
     const html = Application.arrayBufferToUTF8String(data);
     return cheerio.load(html);
+}
+
+/** Load an HTML fragment (the JSON browse endpoint returns its grid as a string). */
+export function loadHtml(html: string): CheerioAPI {
+    return cheerio.load(html);
+}
+
+/** Perform a GET and parse the response body as JSON. */
+export async function requestJson<T>(url: string): Promise<T> {
+    const [response, data] = await Application.scheduleRequest({
+        url,
+        method: "GET",
+        headers: { Accept: "application/json" },
+    });
+
+    if (response.status === 403 || response.status === 503) {
+        throw new CloudflareError(
+            { url: DOMAIN, method: "GET" },
+            `CLOUDFLARE BYPASS ERROR: please go to the homepage of McReader and press the cloud icon (HTTP ${response.status} for ${url}).`,
+        );
+    }
+
+    if (response.status < 200 || response.status >= 300) {
+        throw new Error(`Request failed with HTTP ${response.status}: ${url}`);
+    }
+
+    const text = Application.arrayBufferToUTF8String(data);
+    try {
+        return JSON.parse(text) as T;
+    } catch {
+        throw new Error(`Failed to parse JSON from ${url}`);
+    }
+}
+
+/** Fetch one `/browse-comics/data/` page with the given query parameters. */
+export async function requestBrowseData(
+    params: Record<string, string | number | undefined>,
+): Promise<McReaderBrowseData> {
+    const query = Object.keys(params)
+        .filter((key) => params[key] !== undefined && params[key] !== "")
+        .map((key) => `${encodeURIComponent(key)}=${encodeURIComponent(String(params[key]))}`)
+        .join("&");
+    return requestJson<McReaderBrowseData>(`${BROWSE_DATA_URL}?${query}`);
 }

@@ -9,7 +9,8 @@ import type {
     Tag,
 } from "@paperback/types";
 import type { CheerioAPI } from "cheerio";
-import { DOMAIN, type McReaderGenre } from "./models";
+import { DOMAIN, type McReaderBrowseData, type McReaderGenre } from "./models";
+import { loadHtml } from "./network";
 
 /** HTML-entity decode through the runtime (replaces 0.8's bundled html-entities `decode`). */
 function decode(text: string): string {
@@ -38,6 +39,15 @@ function lastPathSegment(href: string | undefined): string {
 function ratingLabel(rating: number | undefined): string {
     if (rating === undefined || !Number.isFinite(rating) || rating <= 0) return "";
     return `${rating.toFixed(1)}/5`;
+}
+
+/**
+ * Site ratings are published out of 5 ("4.6/5"), but Paperback 0.9 renders
+ * `MangaInfo.rating` as a percentage, so the model value must be a 0..1 fraction.
+ */
+function toUnitRating(rating: number | undefined): number | undefined {
+  if (rating === undefined || !Number.isFinite(rating) || rating <= 0) return undefined;
+  return Math.max(0, Math.min(1, rating / 5));
 }
 
 /**
@@ -135,7 +145,7 @@ export function parseMangaDetails($: CheerioAPI, mangaId: string): SourceManga {
             artist: author,
             status,
             contentRating: ContentRating.MATURE,
-            rating,
+            rating: toUnitRating(rating),
             additionalInfo: rating !== undefined ? { Rating: `${rating.toFixed(1)} / 5` } : undefined,
             tagGroups: [{ id: "genres", title: "Genres", tags }],
             shareUrl: `${DOMAIN}/manga/${mangaId}`,
@@ -268,54 +278,54 @@ export function parseUpdatedItems($: CheerioAPI): SimpleCarouselItem[] {
     return items;
 }
 
-/** Raw browse/search list row before it is turned into a 0.9 result/discover item. */
-type McReaderListItem = {
-    mangaId: string;
-    title: string;
-    imageUrl: string;
-    subtitle: string;
+/** One page of the redesigned browse/search grid. */
+export type McReaderBrowsePage = {
+    items: SearchResultItem[];
+    page: number;
+    numPages: number;
 };
 
-/** Shared parser for the browse/search result list (`li.novel-item` rows). */
-function parseNovelItems($: CheerioAPI, dedupe: boolean): McReaderListItem[] {
-    const items: McReaderListItem[] = [];
-    const collectedIds: string[] = [];
-    for (const element of $("li.novel-item", "ul.novel-list").toArray()) {
-        const row = $(element);
-        const image = row.find("img").first();
-        const title = image.attr("alt") ?? "";
-        const mangaId = lastPathSegment($("a", row).attr("href"));
+/** Star rating of a `comic-card` (rendered as "⭐ 3.8"), or undefined when absent. */
+function parseComicCardRating($: CheerioAPI, card: ReturnType<CheerioAPI>): number | undefined {
+    const text = $(".comic-card__stat--rating", card).first().text().trim();
+    const match = /(\d+(?:\.\d+)?)/.exec(text);
+    if (match?.[1] === undefined) return undefined;
+    const rating = Number.parseFloat(match[1]);
+    if (!Number.isFinite(rating) || rating <= 0 || rating > 5) return undefined;
+    return rating;
+}
 
-        const chapterText = $("div.novel-stats > strong", row).text().trim();
-        const chapNumMatch = chapterText.match(/(\d+\.?\d?)+/);
-        const chapNum = chapNumMatch?.[1] ? Number(chapNumMatch[1]) : 0;
-        const subtitle = withRating(chapNum ? `Chapter ${chapNum}` : "Chapter N/A", parseCardRating($, row));
-
-        if (!mangaId || !title) continue;
-        if (dedupe && collectedIds.includes(mangaId)) continue;
-
+/** `article.comic-card` rows inside the JSON endpoint's `results_html`. */
+function parseComicCards($: CheerioAPI): SearchResultItem[] {
+    const items: SearchResultItem[] = [];
+    const collectedIds = new Set<string>();
+    for (const element of $("article.comic-card").toArray()) {
+        const card = $(element);
+        const titleAnchor = $("h3.comic-card__title a", card).first();
+        const href = titleAnchor.attr("href") ?? $("a", card).first().attr("href");
+        const mangaId = lastPathSegment(href);
+        const image = $("img", card).first();
+        const title = titleAnchor.text().trim() || image.attr("alt")?.trim() || "";
+        if (!mangaId || title === "" || collectedIds.has(mangaId)) continue;
+        collectedIds.add(mangaId);
+        const label = ratingLabel(parseComicCardRating($, card));
         items.push({
             mangaId,
             title: decode(title),
-            imageUrl: resolveUrl(image.attr("data-src") ?? ""),
-            subtitle: decode(subtitle),
+            imageUrl: resolveUrl(image.attr("src") ?? image.attr("data-src") ?? ""),
+            ...(label !== "" ? { subtitle: label } : {}),
         });
-        if (dedupe) collectedIds.push(mangaId);
     }
     return items;
 }
 
-/** `/browse-comics/?results=<page>&filter=...` view-more rows (rendered as a simple carousel). */
-export function parseViewMoreItems($: CheerioAPI): SimpleCarouselItem[] {
-    return parseNovelItems($, true).map((item) => {
-        const discoverItem: SimpleCarouselItem = { type: "simpleCarouselItem", ...item };
-        return discoverItem;
-    });
-}
-
-/** `/search/?search=...` rows. */
-export function parseSearchItems($: CheerioAPI): SearchResultItem[] {
-    return parseNovelItems($, false);
+/** Parse a `/browse-comics/data/` payload (cards + pagination) into a result page. */
+export function parseBrowseData(data: McReaderBrowseData): McReaderBrowsePage {
+    const $ = loadHtml(typeof data.results_html === "string" ? data.results_html : "");
+    const page = typeof data.page === "number" && Number.isFinite(data.page) ? data.page : 1;
+    const numPages =
+        typeof data.num_pages === "number" && Number.isFinite(data.num_pages) ? data.num_pages : 1;
+    return { items: parseComicCards($), page, numPages };
 }
 
 /**
@@ -337,15 +347,4 @@ export function parseGenres($: CheerioAPI): McReaderGenre[] {
     return genres;
 }
 
-/**
- * Whether the current results page is the last one.
- *
- * NOTE: like 0.8 this removes the pagination table while reading it, so call it after the items
- * have been parsed.
- */
-export function isLastPage($: CheerioAPI): boolean {
-    const pages = $(".mg-pagination-table").first().remove().text().trim().split(" / ");
-    const currentPage = Number(pages[0]);
-    const lastPage = Number(pages[1]);
-    return currentPage >= lastPage;
-}
+

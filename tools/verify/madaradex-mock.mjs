@@ -132,7 +132,34 @@ export function createMadaraDexHandlers() {
       headers: { "Content-Type": "text/html" },
       body: (req) => {
         record(req);
-        return fixtures().search;
+        // The captured page is a single result page; wrap it in the live theme's
+        // `nav.mdxr-index-pagination` envelope so readListingPagination() paging is
+        // exercised. The live site renders "Page 1 of 57" for a broad query.
+        const url = new URL(req.url);
+        const pageMatch = /^\/page\/(\d+)/.exec(url.pathname);
+        const paged = url.searchParams.get("paged");
+        const parsed = pageMatch ? Number(pageMatch[1]) : Number(paged ?? "1");
+        const current = Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+        const totalPages = 2;
+        const next =
+          current < totalPages
+            ? '<a rel="next" href="' + DOMAIN + "/page/" + (current + 1) + '/?s=x&amp;post_type=wp-manga">&raquo;</a>'
+            : "";
+        const nav =
+          '<nav class="mdxr-index-pagination"><span class="mdxr-index-page-count">Page ' +
+          current +
+          " of " +
+          totalPages +
+          "</span>" +
+          next +
+          "</nav>";
+        // The capture already ships its own pagination nav; replace it so each
+        // mocked page describes itself (Page N of 2) instead of page 1 repeatedly.
+        const $ = cheerio.load(fixtures().search);
+        $("nav.mdxr-index-pagination").remove();
+        $("a[rel='next']").remove();
+        $("body").append(nav);
+        return $.html();
       },
     },
     {

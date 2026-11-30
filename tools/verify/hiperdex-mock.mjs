@@ -281,9 +281,31 @@ function resolveProcedure(state, procedure, input) {
     }
     case "search.genres":
       return GENRES;
-    case "search.query":
+    case "search.query": {
       state.searchInputs.push(args);
-      return { hits: SEARCH_HITS, totalHits: SEARCH_HITS.length, processingTimeMs: 7 };
+      // The live API pages with limit/offset; make the fixture span two pages so the
+      // extension's `exhausted` arithmetic is exercised end to end.
+      const limit = Number(args.limit);
+      const pageSize = Number.isFinite(limit) && limit > 0 ? limit : SEARCH_HITS.length;
+      const offset = Number(args.offset);
+      const start = Number.isFinite(offset) && offset > 0 ? offset : 0;
+      const totalHits = SEARCH_HITS.length + pageSize - 1;
+      const hits = [];
+      for (let index = start; index < Math.min(start + pageSize, totalHits); index += 1) {
+        if (index < SEARCH_HITS.length) {
+          hits.push(SEARCH_HITS[index]);
+          continue;
+        }
+        const base = SEARCH_HITS[(index - SEARCH_HITS.length) % SEARCH_HITS.length];
+        hits.push({
+          ...base,
+          id: 900000 + index,
+          slug: "filler-hit-" + index,
+          title: "Filler Hit " + index,
+        });
+      }
+      return { hits, totalHits, processingTimeMs: 7 };
+    }
     case "recommendations.trending": {
       const limit = Number(args.limit);
       const cards = Number.isFinite(limit) && limit > 0 ? TRENDING.slice(0, limit) : TRENDING;

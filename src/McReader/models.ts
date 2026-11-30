@@ -19,11 +19,27 @@ export const DISCOVER_CACHE_TTL_MS = 60_000;
 export const GENRES_STATE_KEY = "McReader:genres";
 export const GENRES_STATE_TTL_MS = 24 * 60 * 60 * 1000;
 
-/** Discover section id -> browse-comics `filter` query value (0.8 getViewMoreItems switch). */
-export const DISCOVER_FILTERS: Record<string, string> = {
-    most_viewed: "Views",
-    new: "New",
-    updated: "Updated",
+/** Endpoint that renders the browse grid + pagination as JSON (the site's own loader). */
+export const BROWSE_DATA_URL = `${DOMAIN}/browse-comics/data/`;
+
+/**
+ * Discover section id -> `/browse-comics/data/` `sort` value.
+ *
+ * NOTE: the old site took `filter=Views|New|Updated`; the redesigned browse page only knows
+ * `sort`, so these are the closest equivalents.
+ */
+export const DISCOVER_SORTS: Record<string, string> = {
+    most_viewed: "popular_all_time",
+    new: "recently_added",
+    updated: "latest",
+};
+
+/** Shape of one `/browse-comics/data/` JSON response. */
+export type McReaderBrowseData = {
+    results_html?: string;
+    total_results?: number;
+    page?: number;
+    num_pages?: number;
 };
 
 /** Pagination metadata stored in `PagedResults.metadata`. */

@@ -38,6 +38,15 @@ function resolveUrl(url: string | undefined): string {
   return trimmed;
 }
 
+/**
+ * Site ratings are published out of 5 ("4.6/5"), but Paperback 0.9 renders
+ * `MangaInfo.rating` as a percentage, so the model value must be a 0..1 fraction.
+ */
+function toUnitRating(rating: number | undefined): number | undefined {
+  if (rating === undefined || !Number.isFinite(rating) || rating <= 0) return undefined;
+  return Math.max(0, Math.min(1, rating / 5));
+}
+
 /** First non-empty attribute out of `names` (0.8's getImageSrc fallback chain). */
 function firstAttribute(selection: CheerioSelection, names: readonly string[]): string {
   for (const name of names) {
@@ -262,7 +271,7 @@ export function parseMangaDetails($: CheerioAPI, mangaId: string): SourceManga {
       status,
       author: parseCredits($, "author"),
       artist: parseCredits($, "artist"),
-      rating: Number.isFinite(rating) ? rating : undefined,
+      rating: toUnitRating(rating),
       tagGroups,
       additionalInfo,
       shareUrl: `${DOMAIN}/title/${encodeURIComponent(mangaId)}/`,

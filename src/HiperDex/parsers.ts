@@ -35,6 +35,15 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/**
+ * Site ratings are published out of 5 ("4.6/5"), but Paperback 0.9 renders
+ * `MangaInfo.rating` as a percentage, so the model value must be a 0..1 fraction.
+ */
+function toUnitRating(score: number | null | undefined): number | undefined {
+  if (typeof score !== "number" || !Number.isFinite(score) || score <= 0) return undefined;
+  return Math.max(0, Math.min(1, score / 5));
+}
+
 /** 0.8 shipped html-entities; 0.9 exposes the same decoder on Application. */
 function decodeText(value: unknown): string {
   return typeof value === "string" ? Application.decodeHTMLEntities(value) : "";
@@ -277,9 +286,7 @@ export function parseMangaDetails(series: ApiSeries, mangaId: string): SourceMan
       isWebtoon: type === "manhwa" || type === "manhua" || type === "webtoon",
       ...(joinNames(series.authors) ? { author: joinNames(series.authors) } : {}),
       ...(joinNames(series.artists) ? { artist: joinNames(series.artists) } : {}),
-      ...(typeof series.score === "number" && Number.isFinite(series.score)
-        ? { rating: series.score }
-        : {}),
+      ...(toUnitRating(series.score) !== undefined ? { rating: toUnitRating(series.score) } : {}),
       ...(tags.length > 0 ? { tagGroups: [{ id: "genres", title: "Genres", tags }] } : {}),
       ...(Object.keys(additionalInfo).length > 0 ? { additionalInfo } : {}),
       shareUrl: `${DOMAIN}/manga/${slug}`,

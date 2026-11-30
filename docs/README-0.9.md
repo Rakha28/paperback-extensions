@@ -98,3 +98,24 @@ McReader `span.status`/`span.score`), and every detail page carries `MangaInfo.r
 row in `additionalInfo` (McReader reads `div.rating-star > strong`; the schema.org meta value on that page is a
 static placeholder and is ignored). Mangahub publishes no rating data, so it is unchanged (3.2.1). HiperDex
 3.3.1 -> 3.3.2, MadaraDex 3.3.2 -> 3.3.3, WebtoonXYZ 3.3.0 -> 3.3.1, McReader 2.1.1 -> 2.1.2.
+
+## 3.3.3 rating scale + McReader browse (2026-11-30)
+
+The app renders `MangaInfo.rating` as a fraction of 1, so the 0-5 values from the previous build showed up as
+400%+ on the detail page. Every source now converts the site's 0-5 score with `toUnitRating()` (divide by 5,
+clamp to 0..1, drop 0/NaN); the `Rating` row in `additionalInfo` still shows the site scale. Card subtitles are
+plain strings and are unchanged (e.g. "Chapter 325 - 4.4/5").
+
+McReader (mcreader.net) redesigned its browse page, which broke "View more": the grid is now rendered by the
+site's own JS from `GET /browse-comics/data/?page=N&sort=<sort>[&q=<query>][&include_genres=<name>]`. The
+extension reads that JSON (`results_html` parsed with Cheerio; `page`/`num_pages` drive paging - the JSON's
+`pagination_html` leaks raw Django tags and is ignored). Discover View-more maps `most_viewed` ->
+`popular_all_time`, `new` -> `recently_added`, `updated` -> `latest`; title search uses `&q=` and genre search
+`&include_genres=`, so both now page past page 1. The home `/jumbo/manga` sliders keep their legacy markup.
+
+Search paging was re-checked against the live sites: MadaraDex honours WordPress `paged` (its `?s=` page links
+the `/all/?mdxr_index=1&q=...&mdxr_page=N` index as soon as a query has more than one page), HiperDex pages by
+`offset`/`totalHits`, Mangahub by GraphQL `offset`, WebtoonXYZ by its `.nav-links` next link. The Node harness
+now covers page 2 for HiperDex, MadaraDex and WebtoonXYZ too (233 checks).
+
+HiperDex 3.3.2 -> 3.3.3, MadaraDex 3.3.3 -> 3.3.4, WebtoonXYZ 3.3.1 -> 3.3.2, McReader 2.1.2 -> 2.1.3.

@@ -3,7 +3,7 @@ import { ContentRating, SourceIntents, type ExtensionInfo } from "@paperback/typ
 export default {
   name: "HiperDex",
   description: "Extension that pulls manga from hiperdex.com",
-  version: "3.3.2",
+  version: "3.3.3",
   icon: "icon.png",
   language: "en",
   contentRating: ContentRating.ADULT,

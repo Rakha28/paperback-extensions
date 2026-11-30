@@ -40,6 +40,15 @@ function ratingLabel(rating: number | undefined): string {
     return `${rating.toFixed(1)}/5`;
 }
 
+/**
+ * Site ratings are published out of 5 ("4.6/5"), but Paperback 0.9 renders
+ * `MangaInfo.rating` as a percentage, so the model value must be a 0..1 fraction.
+ */
+function toUnitRating(rating: number | undefined): number | undefined {
+  if (rating === undefined || !Number.isFinite(rating) || rating <= 0) return undefined;
+  return Math.max(0, Math.min(1, rating / 5));
+}
+
 /** Append the rating to a card subtitle; the base text stays exactly as it was. */
 function subtitleWithRating(base: string, rating: number | undefined): string {
     const text = base.trim();
@@ -315,7 +324,7 @@ export function parseMangaDetails($: CheerioAPI, mangaId: string): SourceManga {
             artist,
             status: parseStatus($),
             contentRating: ContentRating.ADULT,
-            rating,
+            rating: toUnitRating(rating),
             additionalInfo,
             tagGroups: [{ id: "genres", title: "Genres", tags }],
             isWebtoon: true,

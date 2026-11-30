@@ -504,7 +504,7 @@ export async function verifyHiperDex(bundlePath) {
         tags.every((tag) => typeof tag.id === "string" && tag.id.length > 0),
         "every Tag.id must be a non-empty string: " + JSON.stringify(tags.map((tag) => tag.id)),
       );
-      assert(typeof info.rating === "number" && info.rating > 0, "MangaInfo.rating from series.score, got " + JSON.stringify(info.rating));
+      assert(typeof info.rating === "number" && Math.abs(info.rating - 0.94) < 1e-6, "MangaInfo.rating from series.score normalized to 0..1, got " + JSON.stringify(info.rating));
       assertIncludes(String(info.additionalInfo?.Rating ?? ""), "/ 5", "additionalInfo Rating");
       return titles;
     });
@@ -771,6 +771,21 @@ export async function verifyHiperDex(bundlePath) {
     });
   }
 
+  const searchMore = await checkAsync("HiperDex: getSearchResults page 2", async () =>
+    ext.getSearchResults({ title: "solo" }, search ? search.metadata : { offset: 30 }, undefined),
+  );
+  if (searchMore) {
+    check("HiperDex: search paging advances by offset and completes", () => {
+      assertEqual(searchMore.items.length, 2, "the fixture exposes 32 hits, so page 2 holds 2 items");
+      assert(searchMore.metadata && searchMore.metadata.completed === true, "page 2 must report completed");
+      const call = lastCall(fixture.state.calls, "search.query");
+      assert(call, "search.query was never requested");
+      assertEqual(call.input.offset, 30, "page 2 must send offset 30");
+      assertEqual(call.input.limit, 30, "page size stays 30");
+      return true;
+    });
+  }
+
   check("HiperDex: only documented tRPC procedures were requested", () => {
     assertEqual(
       JSON.stringify(fixture.state.unknownProcedures),
@@ -834,7 +849,7 @@ export async function verifyMadaraDex(bundlePath) {
       assert(author.indexOf("HARU") !== -1, "author should include HARU, got " + JSON.stringify(author));
       assert(author.indexOf("Kestrel orc") !== -1, "author should include the second author Kestrel orc, got " + JSON.stringify(author));
       assertIncludes(String(info.artist ?? ""), "Ottugi", "artist");
-      assertEqual(info.rating, 4.7, "MangaInfo.rating from .mdxr-title-stats[data-rating-value]");
+      assert(typeof info.rating === "number" && Math.abs(info.rating - 0.94) < 1e-6, "MangaInfo.rating from .mdxr-title-stats[data-rating-value] normalized to 0..1, got " + JSON.stringify(info.rating));
       assertIncludes(String(info.additionalInfo?.Rating ?? ""), "4.7 / 5", "additionalInfo Rating");
       const tags = (info.tagGroups ?? []).flatMap((group) => group.tags ?? []);
       const titles = tags.map((tag) => tag.title);
@@ -1132,6 +1147,19 @@ export async function verifyMadaraDex(bundlePath) {
     });
   }
 
+  const searchMore = await checkAsync("MadaraDex: getSearchResults page 2", async () =>
+    ext.getSearchResults({ title: "secret" }, search ? search.metadata : { page: 2 }, undefined),
+  );
+  if (searchMore) {
+    check("MadaraDex: search paging follows nav.mdxr-index-pagination and completes", () => {
+      assertEqual(searchMore.items.length, 24, "page 2 reuses the captured cards");
+      assert(searchMore.metadata && searchMore.metadata.completed === true, "page 2 of 2 must report completed");
+      const request = runtime.requests.find((candidate) => /[?&]paged=2/.test(candidate.url));
+      assert(request, "page 2 request must send paged=2, got " + JSON.stringify(runtime.requests.map((r) => r.url).slice(-5)));
+      return true;
+    });
+  }
+
   await assertAdvancedSearchFormRoundTrip(ext, runtime, "MadaraDex", /genre/i);
 
   await assertDiscoverSections(ext, "MadaraDex", { ratingSubtitle: true });
@@ -1235,7 +1263,7 @@ export async function verifyWebtoonXYZ(bundlePath) {
         assert(titles.indexOf(genre) !== -1, "missing genre " + genre + " in " + JSON.stringify(titles));
       }
       assert(tags.every((tag) => typeof tag.id === "string" && tag.id.length > 0), "every Tag.id must be non-empty");
-      assertEqual(info.rating, 4.6, "MangaInfo.rating from the Rating row");
+      assert(typeof info.rating === "number" && Math.abs(info.rating - 0.92) < 1e-6, "MangaInfo.rating from the Rating row normalized to 0..1, got " + JSON.stringify(info.rating));
       assertIncludes(String(info.additionalInfo?.Rating ?? ""), "4.6 / 5", "additionalInfo Rating");
       return { title: info.primaryTitle, genres: titles };
     });
@@ -1335,6 +1363,19 @@ export async function verifyWebtoonXYZ(bundlePath) {
       assert(request, "no search request containing s=secret was recorded");
       assertIncludes(String(request.url), "post_type=wp-manga", "search request must target wp-manga posts");
       return search.items.map((item) => item.mangaId);
+    });
+  }
+
+  const searchMore = await checkAsync("WebtoonXYZ: getSearchResults page 2", async () =>
+    ext.getSearchResults({ title: "secret" }, search ? search.metadata : { page: 2 }, undefined),
+  );
+  if (searchMore) {
+    check("WebtoonXYZ: search paging follows the archive nav and completes", () => {
+      assertEqual(searchMore.items.length, 20, "page 2 reuses the captured cards");
+      assert(searchMore.metadata && searchMore.metadata.completed === true, "the last page must report completed");
+      const request = runtime.requests.find((candidate) => /\/page\/2\/\?s=secret/.test(candidate.url));
+      assert(request, "page 2 request must use /page/2/?s=secret, got " + JSON.stringify(runtime.requests.map((r) => r.url).slice(-5)));
+      return true;
     });
   }
 

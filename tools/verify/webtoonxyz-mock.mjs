@@ -180,7 +180,21 @@ export function createWebtoonXYZHandlers() {
       headers: { "Content-Type": "text/html" },
       body: (req) => {
         record(req);
-        return fixtures().search;
+        // The captured search page carries no archive nav; add the live theme's
+        // `div.nav-links` envelope so hasNextPage() paging is exercised.
+        const url = new URL(req.url);
+        const pageMatch = /^\/page\/(\d+)/.exec(url.pathname);
+        const page = pageMatch ? Number(pageMatch[1]) : 1;
+        const links =
+          page === 1
+            ? '<a class="page-numbers" href="/page/1/?s=secret">1</a><a class="next page-numbers" href="/page/2/?s=secret">2</a>'
+            : '<a class="prev page-numbers" href="/?s=secret">1</a><a class="page-numbers current">2</a>';
+        // The capture already ships its own pagination nav; replace it so each
+        // mocked page describes itself instead of page 1 repeatedly.
+        const $ = cheerio.load(fixtures().search);
+        $("div.nav-links").remove();
+        $("body").append('<div class="nav-links">' + links + "</div>");
+        return $.html();
       },
     },
     {

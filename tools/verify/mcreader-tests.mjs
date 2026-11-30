@@ -47,7 +47,7 @@ export async function verifyMcReader(bundlePath) {
       assertIncludes(info.synopsis, "gates opened", "description parsed");
       assertIncludes(info.synopsis, "&", "description entity decoded");
       assertEqual(info.shareUrl, DOMAIN + "/manga/solo-leveling", "shareUrl");
-      assertEqual(info.rating, 4.4, "rating from div.rating-star > strong");
+      assert(typeof info.rating === "number" && Math.abs(info.rating - 0.88) < 1e-6, "rating from div.rating-star > strong normalized to 0..1, got " + JSON.stringify(info.rating));
       assertEqual(info.additionalInfo?.Rating, "4.4 / 5", "additionalInfo Rating");
       return info.primaryTitle;
     });
@@ -137,7 +137,10 @@ export async function verifyMcReader(bundlePath) {
     if (moreOne) {
       check("McReader: discover pagination next metadata", () => {
         assertEqual(moreOne.items.length, 2, "two browse items");
+        assertEqual(moreOne.items[0].type, "prominentCarouselItem", "view-more item type matches the section type");
+        assertIncludes(moreOne.items[0].subtitle ?? "", "4.6/5", "browse card subtitle carries the star rating");
         assert(moreOne.metadata && moreOne.metadata.page === 2, "next page metadata, got " + JSON.stringify(moreOne.metadata));
+        assert(runtime.requests.some((req) => req.url.indexOf("/browse-comics/data/") !== -1 && req.url.indexOf("sort=popular_all_time") !== -1), "browse data endpoint called with the section sort");
         return moreOne.metadata;
       });
     }
@@ -174,7 +177,17 @@ export async function verifyMcReader(bundlePath) {
       assertEqual(titleSearch.items[1].imageUrl, "https://www.mgeko.cc/covers/s2.jpg", "relative image resolved");
       assert(fixture.state.searchHits >= 1, "search endpoint called");
       assertIncludes(titleSearch.items[0].subtitle ?? "", "4.3/5", "search subtitle carries the star rating");
+      assert(titleSearch.metadata && titleSearch.metadata.page === 2, "title search next page metadata, got " + JSON.stringify(titleSearch.metadata));
       return titleSearch.items.length;
+    });
+  }
+
+  const titleSearchMore = await checkAsync("McReader: getSearchResults title search page 2", async () => ext.getSearchResults({ title: "solo", metadata: { genre: "fantasy" } }, { page: 2 }, undefined));
+  if (titleSearchMore) {
+    check("McReader: title search pagination ends", () => {
+      assertEqual(titleSearchMore.items.length, 2, "two results on page 2");
+      assert(titleSearchMore.metadata === undefined || titleSearchMore.metadata.completed === true, "pagination ended, got " + JSON.stringify(titleSearchMore.metadata));
+      return true;
     });
   }
 
@@ -184,7 +197,7 @@ export async function verifyMcReader(bundlePath) {
       assertEqual(genreSearch.items.length, 2, "two browse results");
       assertIncludes(genreSearch.items[0].mangaId, "genre-fantasy", "genre browse id prefix");
       assert(genreSearch.metadata && genreSearch.metadata.page === 2, "next page metadata");
-      assertIncludes(genreSearch.items[0].subtitle ?? "", "4.3/5", "browse subtitle carries the star rating");
+      assertIncludes(genreSearch.items[0].subtitle ?? "", "4.4/5", "browse subtitle carries the star rating");
       return genreSearch.items.length;
     });
   }
