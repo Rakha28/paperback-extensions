@@ -47,7 +47,8 @@ class ApiFailure extends Error {
 
 function hasHeader(headers: Record<string, string>, name: string): boolean {
   const wanted = name.toLowerCase();
-  return Object.keys(headers).some((key) => key.toLowerCase() === wanted);
+  // An empty value is as good as missing: the app can pass "" and expect us to fill it.
+  return Object.keys(headers).some((key) => key.toLowerCase() === wanted && (headers[key] ?? "").trim() !== "");
 }
 
 function headerValue(headers: Record<string, string> | undefined, name: string): string {
@@ -400,7 +401,9 @@ export class HiperDexInterceptor extends PaperbackInterceptor {
     if (!hasHeader(headers, "user-agent")) {
       headers["user-agent"] = await Application.getDefaultUserAgent();
     }
-    if (!hasHeader(headers, "referer")) {
+    // The image CDN (r2d2storage) only serves a file when the Referer names the
+    // site; the app's image loader may send an empty or foreign value.
+    if (isImage || !hasHeader(headers, "referer")) {
       headers["referer"] = `${DOMAIN}/`;
     }
     if (!hasHeader(headers, "accept-language")) {

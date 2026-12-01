@@ -68,11 +68,13 @@ HiperDex, its own client bundle. Live drift is the residual risk.
 
 `cdn.madaradex.org` only serves chapter images after the site's image-protection JS completes a Cloudflare
 Turnstile check and stores an `mdx_ready` cookie (the flow is reproduced in `.recon/live/image-protection.js`).
-The extension returns the `data-mdx-protected-src` URLs, probes the first page with the correct Referer, and on
-403 raises `CloudflareError` pointing at the chapter page so the app's bypass web view can run the check;
-`cloudflareBypassCompleted` stores every resulting cookie. Because the app's image loader does not use extension
-interceptors, those cookies/headers may not reach the CDN and images can still fail. Metadata, chapter lists,
-search and home are unaffected and fully tested.
+The extension returns the `data-mdx-protected-src` URLs, always sends the chapter page as `Referer`, and, once
+the bypass has stored the cookie, sets `mdx_ready` on the CDN request itself. `getChapterDetails` still probes
+the first image and, with `interceptResponse`, raises `CloudflareError` on a CDN 403 so the app opens its
+bypass web view on the chapter page. Completing Turnstile there is a manual step the extension cannot
+automate; if the app's image loader bypassed extension interceptors the cookie header would not apply, but 0.9
+does run image requests through them (the reported HiperDex 403 came from exactly that path). Metadata,
+chapter lists, search and home are unaffected and fully tested.
 
 ## Known residual risks
 
@@ -128,3 +130,20 @@ the star rating ("3.9/5"). The two lists also repeated the same comics, because 
 `/browse-comics/data/?sort=latest` return the same recency order. Discover now loads page 1 from the JSON
 endpoint for every section, so all cards use the same rating label on every page and paging follows the
 site's own order; the legacy home parsers stay only for the old markup. McReader 2.1.3 -> 2.1.4.
+
+## 3.3.5 chapter-image CDN headers (2026-12-02)
+
+Two chapter images failed in the app for header reasons, not parser reasons. HiperDex's image CDN
+(`cloud-*.r2d2storage.com`) returns its Cloudflare 403 page to any request without a `hiperdex.com` `Referer`
+and serves the image as soon as one is present, so `HiperDexInterceptor` now forces
+`Referer: https://hiperdex.com/` on image requests (its `hasHeader()` also treats an empty header value as
+absent, which is how an empty `Referer` slipped through). MadaraDex's CDN needs both the chapter `Referer` and
+the `mdx_ready` cookie that the site's Turnstile image-protection plugin issues; `MadaraDexInterceptor` now
+always sends the referer for `cdn.madaradex.org` and adds the stored cookie (read from the extension's
+`CookieStorageInterceptor`) to the image request, merging it with any existing `Cookie` header. A CDN 403 now
+surfaces as `CloudflareError` from both `interceptResponse` and the first-page probe, so the app offers its
+bypass web view instead of showing a broken image; finishing Turnstile there remains a manual step.
+
+The harness mocks both CDNs (image bytes for HiperDex, a 200 image and a Cloudflare 403 for MadaraDex) and
+asserts the forced referers, the propagated `mdx_ready` cookie and the mapped `CloudflareError` (238 checks).
+HiperDex 3.3.3 -> 3.3.4, MadaraDex 3.3.4 -> 3.3.5.

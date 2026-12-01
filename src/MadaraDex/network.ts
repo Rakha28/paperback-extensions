@@ -48,9 +48,33 @@ export function cloudflareBypassError(detail: string, resolutionUrl: string = `$
  * Referer (the CDN checks it; keiyoushi's MdxAuthInterceptor does the same).
  */
 export class MadaraDexInterceptor extends PaperbackInterceptor {
+  /**
+   * Optional accessor for the cookie store. The app's image loader may not attach the
+   * cookies the bypass produced, so CDN requests get `mdx_ready` set explicitly.
+   */
+  constructor(
+    id: string,
+    private readonly cookies?: () => ReadonlyArray<Readonly<Cookie>>,
+  ) {
+    super(id);
+  }
+
   override async interceptRequest(request: Request): Promise<Request> {
     const headers: Record<string, string> = { ...(request.headers ?? {}) };
-    if (!hasHeader(headers, "referer")) headers["referer"] = this.refererFor(request.url);
+    // CDN requests must always carry the chapter Referer: the app may send an
+    // empty or cross-site value that the image CDN rejects with 403.
+    if (isCdnUrl(request.url) || !hasHeader(headers, "referer")) {
+      headers["referer"] = this.refererFor(request.url);
+    }
+    if (isCdnUrl(request.url) && this.cookies !== undefined) {
+      const auth = this.cookies().find((cookie) => cookie.name === IMAGE_AUTH_COOKIE);
+      if (auth !== undefined) {
+        const existing = headers["cookie"] ?? headers["Cookie"];
+        const pair = `${auth.name}=${auth.value}`;
+        headers["cookie"] = existing ? `${existing}; ${pair}` : pair;
+        delete headers["Cookie"];
+      }
+    }
     if (!hasHeader(headers, "user-agent")) headers["user-agent"] = await Application.getDefaultUserAgent();
     if (!hasHeader(headers, "accept")) headers["accept"] = HTML_ACCEPT;
     request.headers = headers;
@@ -58,10 +82,15 @@ export class MadaraDexInterceptor extends PaperbackInterceptor {
   }
 
   override async interceptResponse(
-    _request: Request,
-    _response: Response,
+    request: Request,
+    response: Response,
     data: ArrayBuffer,
   ): Promise<ArrayBuffer> {
+    // The CDN answers 403 when the Turnstile grant is missing or expired. Surface it
+    // as a bypass prompt instead of an image that silently fails to render.
+    if (isCdnUrl(request.url) && isCloudflareStatus(response.status)) {
+      throw cloudflareBypassError(`HTTP ${response.status} from ${CDN_HOST}`, this.refererFor(request.url));
+    }
     return data;
   }
 
@@ -76,7 +105,8 @@ export class MadaraDexInterceptor extends PaperbackInterceptor {
 
 function hasHeader(headers: Record<string, string>, name: string): boolean {
   const wanted = name.toLowerCase();
-  return Object.keys(headers).some((key) => key.toLowerCase() === wanted);
+  // An empty value is as good as missing: the app can pass "" and expect us to fill it.
+  return Object.keys(headers).some((key) => key.toLowerCase() === wanted && (headers[key] ?? "").trim() !== "");
 }
 
 type ScheduledResult = {
@@ -178,7 +208,10 @@ export async function probeImageAccess(pageUrl: string, chapterPageUrl: string):
       headers: { referer: chapterPageUrl, accept: IMAGE_ACCEPT },
     });
     return isCloudflareStatus(result.response.status) ? "blocked" : "ok";
-  } catch {
+  } catch (error) {
+    // The interceptor turns a CDN 403 into a CloudflareError before the response
+    // reaches this probe, so treat that as "blocked" too.
+    if (error instanceof CloudflareError) return "blocked";
     // Unreachable CDN, TLS error, ... must not stop the user from opening metadata.
     return "error";
   }

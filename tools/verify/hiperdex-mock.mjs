@@ -373,7 +373,14 @@ export function createHiperdexHandlers() {
       'console.log("hiperdex fixture bundle");const oC=[120,45,99,102,103,45,97,117,116,104].map(n=>String.fromCharCode(n)).join("");const uC=atob("eWNlcXQ3cWd1MA==")+"04";',
   };
 
-  return { handlers: [apiHandler, homepageHandler, assetHandler], state };
+  const imageHandler = {
+    name: "hiperdex-cdn-image",
+    match: (req) => /^https:\/\/cloud-\d+\.r2d2storage\.com\//.test(req.url),
+    headers: { "Content-Type": "image/webp" },
+    body: () => Buffer.from("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==", "base64"),
+  };
+
+  return { handlers: [apiHandler, homepageHandler, assetHandler, imageHandler], state };
 }
 
 function headerValue(headers, name) {

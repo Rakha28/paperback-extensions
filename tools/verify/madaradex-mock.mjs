@@ -283,6 +283,14 @@ export function createMadaraDexHandlers() {
       body: () => "",
     },
     {
+      name: "madaradex-cdn-blocked",
+      match: (req) => req.url.indexOf("https://cdn.madaradex.org/") === 0 && req.url.indexOf("mdx-blocked") !== -1,
+      headers: { "Content-Type": "text/html" },
+      status: 403,
+      body: () =>
+        "<html><head><title>Attention Required! | Cloudflare</title></head><body>cf-chl-bypass</body></html>",
+    },
+    {
       name: "madaradex-cdn-image",
       match: (req) => req.url.indexOf("https://cdn.madaradex.org/") === 0,
       headers: { "Content-Type": "image/webp" },

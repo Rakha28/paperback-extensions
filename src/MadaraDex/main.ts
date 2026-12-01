@@ -106,7 +106,7 @@ export class MadaraDexExtension implements ExtensionImpl<typeof MadaraDexConfig>
     bufferInterval: 1,
     ignoreImages: true,
   });
-  private readonly interceptor = new MadaraDexInterceptor("main");
+  private readonly interceptor = new MadaraDexInterceptor("main", () => this.cookieStorage.cookies);
   private readonly cookieStorage = new CookieStorageInterceptor({ storage: "stateManager" });
 
   /** Cached home document so the three discover sections share one request. */

@@ -472,6 +472,18 @@ export async function verifyHiperDex(bundlePath) {
     return runtime.interceptors.map((entry) => entry.id);
   });
 
+  await checkAsync("HiperDex: image requests always carry the site Referer", async () => {
+    await runtime.Application.scheduleRequest({
+      url: "https://cloud-7.r2d2storage.com/series/manga_test/chapter/0001.webp",
+      method: "GET",
+      headers: { referer: "https://example.com/" },
+    });
+    const recorded = runtime.requests.filter((entry) => entry.url.indexOf("r2d2storage.com") !== -1);
+    assert(recorded.length === 1, "the image request was not recorded");
+    assertEqual(recorded[0].headers.referer, "https://hiperdex.com/", "the CDN rejects foreign Referer values");
+    return recorded[0].headers.referer;
+  });
+
   const details = await checkAsync("HiperDex: getMangaDetails('solo-leveling')", async () => {
     const value = await ext.getMangaDetails("solo-leveling");
     assert(value && value.mangaInfo, "getMangaDetails must return a SourceManga with mangaInfo");
@@ -821,6 +833,62 @@ export async function verifyMadaraDex(bundlePath) {
     await ext.initialise();
     assert(runtime.interceptors.length >= 1, "no interceptors registered");
     return runtime.interceptors.map((entry) => entry.id);
+  });
+
+  await checkAsync("MadaraDex: CDN image requests always carry a site Referer", async () => {
+    await runtime.Application.scheduleRequest({
+      url: "https://cdn.madaradex.org/manga_test/chapter-1/0.webp",
+      method: "GET",
+      headers: { referer: "https://example.com/" },
+    });
+    const recorded = runtime.requests.filter((entry) => entry.url.indexOf("https://cdn.madaradex.org/") === 0);
+    assert(recorded.length === 1, "the image request was not recorded");
+    assert(
+      recorded[0].headers.referer.indexOf("https://madaradex.org/") === 0,
+      "the CDN Referer must be the site, got: " + recorded[0].headers.referer,
+    );
+    return recorded[0].headers.referer;
+  });
+
+  await checkAsync("MadaraDex: CDN requests carry the stored image-verification cookie", async () => {
+    await ext.cloudflareBypassCompleted(
+      { url: "https://madaradex.org/", method: "GET" },
+      [
+        {
+          name: "mdx_ready",
+          value: "6.9999999999",
+          domain: ".madaradex.org",
+          path: "/",
+          expires: new Date(Date.now() + 3600 * 1000),
+        },
+      ],
+      {},
+    );
+    await runtime.Application.scheduleRequest({
+      url: "https://cdn.madaradex.org/manga_test/chapter-1/1.webp",
+      method: "GET",
+      headers: { cookie: "cf_clearance=abc" },
+    });
+    const recorded = runtime.requests[runtime.requests.length - 1];
+    assert(
+      String(recorded.headers.cookie).indexOf("mdx_ready=6.9999999999") !== -1,
+      "the CDN request must carry mdx_ready, got: " + recorded.headers.cookie,
+    );
+    return recorded.headers.cookie;
+  });
+
+  await checkAsync("MadaraDex: a blocked CDN image raises the bypass CloudflareError", async () => {
+    let message = "";
+    try {
+      await runtime.Application.scheduleRequest({
+        url: "https://cdn.madaradex.org/manga_test/chapter-1/mdx-blocked.webp",
+        method: "GET",
+      });
+    } catch (error) {
+      message = String(error && error.message ? error.message : error);
+    }
+    assert(message.indexOf("CLOUDFLARE BYPASS ERROR") !== -1, "expected the bypass prompt, got: " + message);
+    return message;
   });
 
   const details = await checkAsync("MadaraDex: getMangaDetails('wireless-onahole')", async () => {
