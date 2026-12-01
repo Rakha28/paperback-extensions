@@ -119,3 +119,12 @@ the `/all/?mdxr_index=1&q=...&mdxr_page=N` index as soon as a query has more tha
 now covers page 2 for HiperDex, MadaraDex and WebtoonXYZ too (233 checks).
 
 HiperDex 3.3.2 -> 3.3.3, MadaraDex 3.3.3 -> 3.3.4, WebtoonXYZ 3.3.1 -> 3.3.2, McReader 2.1.2 -> 2.1.3.
+
+## 3.3.4 consistent McReader discover (2026-12-01)
+
+McReader's "Latest Updated" section mixed two subtitle formats: the first page came from the legacy
+`/jumbo/manga` list and showed "Added 12 hours..." while View-more pages came from the JSON grid and showed
+the star rating ("3.9/5"). The two lists also repeated the same comics, because the legacy home list and
+`/browse-comics/data/?sort=latest` return the same recency order. Discover now loads page 1 from the JSON
+endpoint for every section, so all cards use the same rating label on every page and paging follows the
+site's own order; the legacy home parsers stay only for the old markup. McReader 2.1.3 -> 2.1.4.

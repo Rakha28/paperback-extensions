@@ -20,7 +20,6 @@ import {
 import type McReaderConfig from "./pbconfig";
 import { McReaderSearchForm } from "./forms";
 import {
-    DISCOVER_CACHE_TTL_MS,
     DISCOVER_SORTS,
     DOMAIN,
     GENRES_STATE_KEY,
@@ -39,9 +38,6 @@ import {
     parseChapters,
     parseGenres,
     parseMangaDetails,
-    parseMostViewedItems,
-    parseNewItems,
-    parseUpdatedItems,
 } from "./parsers";
 
 export class McReaderExtension implements ExtensionImpl<typeof McReaderConfig> {
@@ -52,13 +48,6 @@ export class McReaderExtension implements ExtensionImpl<typeof McReaderConfig> {
     });
     private readonly interceptor = new McReaderInterceptor("main");
     private readonly cookieStorage = new CookieStorageInterceptor({ storage: "stateManager" });
-
-    /** Cached /jumbo/manga payload so the three discover sections share one request. */
-    private discoverCache?: {
-        fetchedAt: number;
-        items: Map<string, DiscoverSectionItem[]>;
-    };
-    private discoverFetch?: Promise<Map<string, DiscoverSectionItem[]>>;
 
     async initialise(): Promise<void> {
         this.cookieStorage.registerInterceptor();
@@ -82,9 +71,7 @@ export class McReaderExtension implements ExtensionImpl<typeof McReaderConfig> {
     }
 
     async getDiscoverSections(): Promise<DiscoverSection[]> {
-        // NOTE: 0.9 asks for each section separately; 0.8 built all of them from one /jumbo/manga
-        // request. The first getDiscoverSectionItems() call fetches + caches the whole page, so the
-        // three sections still cost one request - but listing sections never performs I/O itself.
+        // NOTE: 0.9 asks for each section separately, so listing sections performs no I/O.
         return [
             { id: "most_viewed", title: "Most Viewed", type: DiscoverSectionType.prominentCarousel },
             { id: "new", title: "New", type: DiscoverSectionType.simpleCarousel },
@@ -106,31 +93,29 @@ export class McReaderExtension implements ExtensionImpl<typeof McReaderConfig> {
             return { items: [] };
         }
 
-        if (paging.page !== undefined) {
-            // NOTE: the redesigned browse page renders its grid from this JSON endpoint, so view-more
-            // pages come from there; the old /browse-comics/?results=N HTML page is now an empty shell.
-            const browse = parseBrowseData(await requestBrowseData({ sort, page: paging.page }));
-            const itemType: "prominentCarouselItem" | "simpleCarouselItem" =
-                section.id === "most_viewed" ? "prominentCarouselItem" : "simpleCarouselItem";
-            const items: DiscoverSectionItem[] = browse.items.map((item) => {
-                const base = {
-                    mangaId: item.mangaId,
-                    title: item.title,
-                    imageUrl: item.imageUrl,
-                    ...(item.subtitle !== undefined && item.subtitle !== "" ? { subtitle: item.subtitle } : {}),
-                };
-                return itemType === "prominentCarouselItem"
-                    ? { type: "prominentCarouselItem", ...base }
-                    : { type: "simpleCarouselItem", ...base };
-            });
-            if (paging.page >= browse.numPages) {
-                return { items, metadata: completedMetadata() };
-            }
-            return { items, metadata: pageMetadata(paging.page + 1) };
+        // NOTE: the redesigned browse page renders its grid from this JSON endpoint, and the old
+        // /jumbo/manga "Latest Updated" list mixes added-time and rating labels (and repeats the
+        // browse page's first cards). Every page, including the first, comes from the same endpoint
+        // so each card shows the site rating and the pages never overlap.
+        const page = paging.page ?? 1;
+        const browse = parseBrowseData(await requestBrowseData({ sort, page }));
+        const itemType: "prominentCarouselItem" | "simpleCarouselItem" =
+            section.id === "most_viewed" ? "prominentCarouselItem" : "simpleCarouselItem";
+        const items: DiscoverSectionItem[] = browse.items.map((item) => {
+            const base = {
+                mangaId: item.mangaId,
+                title: item.title,
+                imageUrl: item.imageUrl,
+                ...(item.subtitle !== undefined && item.subtitle !== "" ? { subtitle: item.subtitle } : {}),
+            };
+            return itemType === "prominentCarouselItem"
+                ? { type: "prominentCarouselItem", ...base }
+                : { type: "simpleCarouselItem", ...base };
+        });
+        if (page >= browse.numPages) {
+            return { items, metadata: completedMetadata() };
         }
-
-        const homeItems = await this.getHomeDiscoverItems();
-        return { items: homeItems.get(section.id) ?? [], metadata: pageMetadata(1) };
+        return { items, metadata: pageMetadata(page + 1) };
     }
 
     async getSearchResults(
@@ -174,35 +159,6 @@ export class McReaderExtension implements ExtensionImpl<typeof McReaderConfig> {
         for (const cookie of cookies) {
             if (cookie.expires !== undefined && cookie.expires.getTime() <= now) continue;
             this.cookieStorage.setCookie(cookie);
-        }
-    }
-
-    /** Single request for all three discover sections, cached for a short while. */
-    private async getHomeDiscoverItems(): Promise<Map<string, DiscoverSectionItem[]>> {
-        const cache = this.discoverCache;
-        if (cache !== undefined && Date.now() - cache.fetchedAt < DISCOVER_CACHE_TTL_MS) {
-            return cache.items;
-        }
-
-        let pending = this.discoverFetch;
-        if (pending === undefined) {
-            pending = (async () => {
-                const $ = await requestHtml(`${DOMAIN}/jumbo/manga`);
-                const items = new Map<string, DiscoverSectionItem[]>([
-                    ["most_viewed", parseMostViewedItems($)],
-                    ["new", parseNewItems($)],
-                    ["updated", parseUpdatedItems($)],
-                ]);
-                this.discoverCache = { fetchedAt: Date.now(), items };
-                return items;
-            })();
-            this.discoverFetch = pending;
-        }
-
-        try {
-            return await pending;
-        } finally {
-            if (this.discoverFetch === pending) this.discoverFetch = undefined;
         }
     }
 

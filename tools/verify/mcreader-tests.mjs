@@ -105,34 +105,46 @@ export async function verifyMcReader(bundlePath) {
         sectionItems[section.id] = await ext.getDiscoverSectionItems(section, undefined);
       }
     });
-    check("McReader: one jumbo request serves all three sections", () => {
-      assertEqual(fixture.state.jumboHits, 1, "jumbo requests after all section items");
+    check("McReader: discover uses the JSON grid for the first page", () => {
+      assertEqual(fixture.state.jumboHits, 0, "jumbo requests after all section items");
+      assert(runtime.requests.some((req) => req.url.indexOf("/browse-comics/data/") !== -1 && req.url.indexOf("sort=latest") !== -1), "updated section requested sort=latest from the JSON endpoint");
+      assert(runtime.requests.some((req) => req.url.indexOf("sort=popular_all_time") !== -1), "most_viewed section requested sort=popular_all_time");
       return true;
     });
-
+    check("McReader: discover subtitles are consistent rating labels", () => {
+      for (const section of sections) {
+        const page = sectionItems[section.id];
+        assert(page && page.items.length === 2, "two items for " + section.id);
+        for (const item of page.items) {
+          assert(typeof item.subtitle === "string" && /^\d(?:\.\d)?\/5$/.test(item.subtitle), section.id + " subtitle is a rating label, got " + JSON.stringify(item.subtitle));
+        }
+      }
+      return true;
+    });
     check("McReader: most_viewed items", () => {
       const page = sectionItems.most_viewed;
       assert(page && page.items.length === 2, "two most-viewed items");
       assertEqual(page.items[0].type, "prominentCarouselItem", "item type");
-      assertEqual(page.items[0].mangaId, "most-viewed-1", "item mangaId");
-      assertIncludes(page.items[0].subtitle ?? "", "4.7/5", "most-viewed subtitle carries the star rating");
+      assertEqual(page.items[0].mangaId, "popular_all_time-1", "item mangaId");
+      assertEqual(page.items[0].subtitle, "4.6/5", "most-viewed subtitle carries the star rating");
       return page.items.length;
     });
     check("McReader: new items", () => {
       const page = sectionItems.new;
       assert(page && page.items.length === 2, "two new items");
       assertEqual(page.items[0].type, "simpleCarouselItem", "item type");
-      assertEqual(page.items[0].title, "New One", "item title");
+      assertEqual(page.items[0].mangaId, "recently_added-1", "item mangaId");
+      assertEqual(page.items[1].imageUrl, "https://www.mgeko.cc/covers/b2.jpg", "relative cover resolved");
       return page.items.length;
     });
     check("McReader: updated items and subtitle", () => {
       const page = sectionItems.updated;
       assert(page && page.items.length === 2, "two updated items");
-      assertIncludes(page.items[0].subtitle ?? "", "ago", "subtitle has relative time");
-      assertIncludes(page.items[0].subtitle ?? "", "/5", "updated subtitle carries the star rating");
+      assertEqual(page.items[0].mangaId, "latest-1", "sorted by latest");
+      assertEqual(page.items[0].subtitle, "4.6/5", "updated subtitle is the same rating format as later pages");
+      assert((page.items[0].subtitle ?? "").indexOf("ago") === -1, "updated subtitle no longer includes the home added-time text");
       return page.items.length;
     });
-
     const moreOne = await checkAsync("McReader: discover pagination page 1", async () => ext.getDiscoverSectionItems(sections.find((section) => section.id === "most_viewed"), { page: 1 }));
     if (moreOne) {
       check("McReader: discover pagination next metadata", () => {
