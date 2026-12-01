@@ -476,10 +476,12 @@ export async function verifyHiperDex(bundlePath) {
     await runtime.Application.scheduleRequest({
       url: "https://cloud-7.r2d2storage.com/series/manga_test/chapter/0001.webp",
       method: "GET",
-      headers: { referer: "https://example.com/" },
+      headers: { Referer: "https://example.com/" },
     });
     const recorded = runtime.requests.filter((entry) => entry.url.indexOf("r2d2storage.com") !== -1);
     assert(recorded.length === 1, "the image request was not recorded");
+    const referers = Object.keys(recorded[0].headers).filter((key) => key.toLowerCase() === "referer");
+    assertEqual(referers.length, 1, "a case-variant duplicate Referer would reach the CDN twice");
     assertEqual(recorded[0].headers.referer, "https://hiperdex.com/", "the CDN rejects foreign Referer values");
     return recorded[0].headers.referer;
   });
@@ -839,10 +841,12 @@ export async function verifyMadaraDex(bundlePath) {
     await runtime.Application.scheduleRequest({
       url: "https://cdn.madaradex.org/manga_test/chapter-1/0.webp",
       method: "GET",
-      headers: { referer: "https://example.com/" },
+      headers: { Referer: "https://example.com/" },
     });
     const recorded = runtime.requests.filter((entry) => entry.url.indexOf("https://cdn.madaradex.org/") === 0);
     assert(recorded.length === 1, "the image request was not recorded");
+    const referers = Object.keys(recorded[0].headers).filter((key) => key.toLowerCase() === "referer");
+    assertEqual(referers.length, 1, "a case-variant duplicate Referer would reach the CDN twice");
     assert(
       recorded[0].headers.referer.indexOf("https://madaradex.org/") === 0,
       "the CDN Referer must be the site, got: " + recorded[0].headers.referer,

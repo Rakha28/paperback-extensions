@@ -300,7 +300,7 @@ export class MadaraDexExtension implements ExtensionImpl<typeof MadaraDexConfig>
 
     throw new CloudflareError(
       { url: chapterUrl, method: "GET" },
-      "MADARADEX IMAGE VERIFICATION: cdn.madaradex.org wants the site's Cloudflare Turnstile check before its images can load (HTTP 403). Open the bypass web view, finish the check on this chapter page, then retry.",
+      "MADARADEX IMAGE VERIFICATION: cdn.madaradex.org wants the site's Turnstile check before its images can load (HTTP 403). On the Discover tab press the cloud icon in the top-right corner, open this chapter page in the web view, tap \"Load chapter\" to finish the check, then close it and retry.",
     );
   }
 

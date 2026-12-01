@@ -147,3 +147,17 @@ bypass web view instead of showing a broken image; finishing Turnstile there rem
 The harness mocks both CDNs (image bytes for HiperDex, a 200 image and a Cloudflare 403 for MadaraDex) and
 asserts the forced referers, the propagated `mdx_ready` cookie and the mapped `CloudflareError` (238 checks).
 HiperDex 3.3.3 -> 3.3.4, MadaraDex 3.3.4 -> 3.3.5.
+## 3.3.6 duplicate headers + bypass help (2026-12-02)
+
+The forced `Referer` did not reach the CDNs intact: the app can pass a header whose name differs only in case
+(`Referer` vs `referer`) or carries an empty value, and setting the lowercase key left the old one in place, so
+two `Referer` headers went over the wire and the CDN still answered 403. Both interceptors now set headers
+through a `setHeader()` that removes every case variant first; this covers `Referer`, the merged `Cookie`,
+`User-Agent` and `Accept`, and the harness asserts exactly one referer key per request.
+
+The bypass errors now say where the app's cloud button actually is: on the Discover tab, top-right corner.
+HiperDex challenges recover from there; for MadaraDex the web view must open the chapter page and tap "Load
+chapter" so the site's own JS runs Turnstile and sets `mdx_ready`, which the extension then forwards to
+`cdn.madaradex.org`. That verification is per session and cannot be automated by the extension.
+
+HiperDex 3.3.4 -> 3.3.5, MadaraDex 3.3.5 -> 3.3.6.

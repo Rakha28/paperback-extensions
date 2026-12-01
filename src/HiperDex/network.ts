@@ -51,6 +51,14 @@ function hasHeader(headers: Record<string, string>, name: string): boolean {
   return Object.keys(headers).some((key) => key.toLowerCase() === wanted && (headers[key] ?? "").trim() !== "");
 }
 
+// Replace every case variant of `name` (the app may send `Referer: ""`), then set it.
+function setHeader(headers: Record<string, string>, name: string, value: string): void {
+  for (const key of Object.keys(headers)) {
+    if (key !== name && key.toLowerCase() === name) delete headers[key];
+  }
+  headers[name] = value;
+}
+
 function headerValue(headers: Record<string, string> | undefined, name: string): string {
   if (!headers) return "";
   const wanted = name.toLowerCase();
@@ -68,7 +76,7 @@ function describeBody(body: string): string {
 function cloudflareError(): CloudflareError {
   return new CloudflareError(
     { url: `${DOMAIN}/`, method: "GET", headers: { referer: `${DOMAIN}/` } },
-    `Cloudflare is challenging ${DOMAIN}. Open the homepage in the Cloudflare bypass web view and try again.`,
+    `Cloudflare is challenging ${DOMAIN}. On the Discover tab press the cloud icon in the top-right corner, finish the check in the web view and try again.`,
   );
 }
 
@@ -399,22 +407,27 @@ export class HiperDexInterceptor extends PaperbackInterceptor {
     const isImage = /\.(avif|gif|jpeg|jpg|png|webp)(\?|$)/i.test(request.url);
 
     if (!hasHeader(headers, "user-agent")) {
-      headers["user-agent"] = await Application.getDefaultUserAgent();
+      setHeader(headers, "user-agent", await Application.getDefaultUserAgent());
     }
     // The image CDN (r2d2storage) only serves a file when the Referer names the
-    // site; the app's image loader may send an empty or foreign value.
+    // site; the app's image loader may send an empty or foreign value. Setting it
+    // must also drop a case-variant duplicate, or the CDN sees two Referer headers.
     if (isImage || !hasHeader(headers, "referer")) {
-      headers["referer"] = `${DOMAIN}/`;
+      setHeader(headers, "referer", `${DOMAIN}/`);
     }
     if (!hasHeader(headers, "accept-language")) {
-      headers["accept-language"] = "en-US,en;q=0.9";
+      setHeader(headers, "accept-language", "en-US,en;q=0.9");
     }
     if (!hasHeader(headers, "accept")) {
-      headers["accept"] = isImage
-        ? "image/avif,image/webp,image/*,*/*;q=0.8"
-        : isApi
-          ? "application/json, text/plain, */*"
-          : "text/html,application/xhtml+xml,*/*;q=0.8";
+      setHeader(
+        headers,
+        "accept",
+        isImage
+          ? "image/avif,image/webp,image/*,*/*;q=0.8"
+          : isApi
+            ? "application/json, text/plain, */*"
+            : "text/html,application/xhtml+xml,*/*;q=0.8",
+      );
     }
 
     request.headers = headers;

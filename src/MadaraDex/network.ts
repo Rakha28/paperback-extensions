@@ -38,7 +38,7 @@ export function isCdnUrl(url: string): boolean {
 export function cloudflareBypassError(detail: string, resolutionUrl: string = `${DOMAIN}/`): CloudflareError {
   return new CloudflareError(
     { url: resolutionUrl, method: "GET" },
-    `CLOUDFLARE BYPASS ERROR: please open the homepage of MadaraDex and press the cloud icon (${detail}).`,
+    `CLOUDFLARE BYPASS ERROR: on the Discover tab press the cloud icon in the top-right corner, open the chapter page in the web view, tap "Load chapter" to finish the check, then close it and retry (${detail}).`,
   );
 }
 
@@ -64,19 +64,18 @@ export class MadaraDexInterceptor extends PaperbackInterceptor {
     // CDN requests must always carry the chapter Referer: the app may send an
     // empty or cross-site value that the image CDN rejects with 403.
     if (isCdnUrl(request.url) || !hasHeader(headers, "referer")) {
-      headers["referer"] = this.refererFor(request.url);
+      setHeader(headers, "referer", this.refererFor(request.url));
     }
     if (isCdnUrl(request.url) && this.cookies !== undefined) {
       const auth = this.cookies().find((cookie) => cookie.name === IMAGE_AUTH_COOKIE);
       if (auth !== undefined) {
-        const existing = headers["cookie"] ?? headers["Cookie"];
+        const existing = headerValue(headers, "cookie");
         const pair = `${auth.name}=${auth.value}`;
-        headers["cookie"] = existing ? `${existing}; ${pair}` : pair;
-        delete headers["Cookie"];
+        setHeader(headers, "cookie", existing ? `${existing}; ${pair}` : pair);
       }
     }
-    if (!hasHeader(headers, "user-agent")) headers["user-agent"] = await Application.getDefaultUserAgent();
-    if (!hasHeader(headers, "accept")) headers["accept"] = HTML_ACCEPT;
+    if (!hasHeader(headers, "user-agent")) setHeader(headers, "user-agent", await Application.getDefaultUserAgent());
+    if (!hasHeader(headers, "accept")) setHeader(headers, "accept", HTML_ACCEPT);
     request.headers = headers;
     return request;
   }
@@ -107,6 +106,22 @@ function hasHeader(headers: Record<string, string>, name: string): boolean {
   const wanted = name.toLowerCase();
   // An empty value is as good as missing: the app can pass "" and expect us to fill it.
   return Object.keys(headers).some((key) => key.toLowerCase() === wanted && (headers[key] ?? "").trim() !== "");
+}
+
+function headerValue(headers: Record<string, string>, name: string): string {
+  const wanted = name.toLowerCase();
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === wanted) return headers[key] ?? "";
+  }
+  return "";
+}
+
+// Replace every case variant of `name` (the app may send `Referer: ""`), then set it.
+function setHeader(headers: Record<string, string>, name: string, value: string): void {
+  for (const key of Object.keys(headers)) {
+    if (key !== name && key.toLowerCase() === name) delete headers[key];
+  }
+  headers[name] = value;
 }
 
 type ScheduledResult = {
