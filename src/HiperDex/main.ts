@@ -18,6 +18,7 @@ import {
   type DiscoverSection,
   type DiscoverSectionItem,
   type ExtensionImpl,
+  type Form,
   type Metadata,
   type PagedResults,
   type Request,
@@ -28,8 +29,10 @@ import {
 } from "@paperback/types";
 import type HiperDexConfig from "./pbconfig";
 import { HiperDexSearchForm } from "./forms";
+import { HiperDexSettingsForm } from "./settings";
 import {
   DEFAULT_SORT,
+  DOMAIN,
   GENRES_SECTION_ID,
   GENRES_STATE_KEY,
   GENRES_TTL_MS,
@@ -104,6 +107,39 @@ export class HiperDexExtension implements ExtensionImpl<typeof HiperDexConfig> {
     this.cookieStorage.registerInterceptor();
     this.rateLimiter.registerInterceptor();
     this.interceptor.registerInterceptor();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Settings (0.9 Cloudflare bypass web view)
+  // ---------------------------------------------------------------------------
+
+  async getSettingsForm(): Promise<Form> {
+    return new HiperDexSettingsForm({
+      siteUrl: DOMAIN,
+      webViewUrl: () => `${DOMAIN}/`,
+      storeCookies: async (cookies) => {
+        this.storeBypassCookies(cookies);
+      },
+    });
+  }
+
+  /**
+   * Persist the cookies a bypass web view collected. Requests read them from the
+   * CookieStorageInterceptor, so the web view's session and the CDN cookies land in the
+   * same store the request interceptor forwards.
+   */
+  private storeBypassCookies(cookies: Cookie[]): void {
+    for (const cookie of cookies) {
+      if (typeof cookie?.name !== "string" || cookie.name === "") continue;
+      if (typeof cookie.value !== "string") continue;
+      this.cookieStorage.setCookie({
+        name: cookie.name,
+        value: cookie.value,
+        domain: cookie.domain,
+        path: cookie.path,
+        expires: cookie.expires,
+      });
+    }
   }
 
   // ---------------------------------------------------------------------------

@@ -30,7 +30,8 @@ export function isCdnUrl(url: string): boolean {
 }
 
 /**
- * Build the CloudflareError the app turns into a "press the cloud icon" banner.
+ * Build the CloudflareError the app turns into a bypass prompt. 0.9 has no cloud icon;
+ * the matching entry point is the "Open MadaraDex to pass the check" settings row.
  *
  * The resolution request points at the site itself; for the CDN case callers pass the
  * chapter page so the bypass web view lands on a page whose own JS can solve Turnstile.
@@ -38,7 +39,7 @@ export function isCdnUrl(url: string): boolean {
 export function cloudflareBypassError(detail: string, resolutionUrl: string = `${DOMAIN}/`): CloudflareError {
   return new CloudflareError(
     { url: resolutionUrl, method: "GET" },
-    `CLOUDFLARE BYPASS ERROR: on the Discover tab press the cloud icon in the top-right corner, open the chapter page in the web view, tap "Load chapter" to finish the check, then close it and retry (${detail}).`,
+    `CLOUDFLARE BYPASS ERROR: open Settings > Extensions > MadaraDex > "Open MadaraDex to pass the check", tap "Load chapter" on the chapter page, then retry (${detail}).`,
   );
 }
 

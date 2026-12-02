@@ -24,6 +24,7 @@ import {
   type DiscoverSection,
   type DiscoverSectionItem,
   type ExtensionImpl,
+  type Form,
   type Metadata,
   type PagedResults,
   type Request,
@@ -35,6 +36,7 @@ import {
 import type { CheerioAPI } from "cheerio";
 import type MadaraDexConfig from "./pbconfig";
 import { MadaraDexSearchForm } from "./forms";
+import { MadaraDexSettingsForm } from "./settings";
 import {
   DISCOVER_SECTIONS,
   DOMAIN,
@@ -120,6 +122,45 @@ export class MadaraDexExtension implements ExtensionImpl<typeof MadaraDexConfig>
     this.cookieStorage.registerInterceptor();
     this.rateLimiter.registerInterceptor();
     this.interceptor.registerInterceptor();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Settings (0.9 Cloudflare bypass web view)
+  // ---------------------------------------------------------------------------
+
+  async getSettingsForm(): Promise<Form> {
+    return new MadaraDexSettingsForm({
+      siteUrl: DOMAIN,
+      // The image check runs on a chapter page; reopen the last one the user read so
+      // the web view lands exactly where "Load chapter" is available.
+      webViewUrl: () => {
+        const lastChapterUrl = Application.getState(LAST_CHAPTER_URL_STATE_KEY);
+        return typeof lastChapterUrl === "string" && lastChapterUrl.trim() !== ""
+          ? lastChapterUrl.trim()
+          : `${DOMAIN}/`;
+      },
+      storeCookies: async (cookies) => {
+        this.storeBypassCookies(cookies);
+      },
+    });
+  }
+
+  /**
+   * Persist the cookies a bypass web view collected. The interceptor forwards the site
+   * `mdx_ready` grant (and any Cloudflare cookie) on later requests.
+   */
+  private storeBypassCookies(cookies: Cookie[]): void {
+    for (const cookie of cookies) {
+      if (typeof cookie?.name !== "string" || cookie.name === "") continue;
+      if (typeof cookie.value !== "string") continue;
+      this.cookieStorage.setCookie({
+        name: cookie.name,
+        value: cookie.value,
+        domain: cookie.domain,
+        path: cookie.path,
+        expires: cookie.expires,
+      });
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -300,7 +341,7 @@ export class MadaraDexExtension implements ExtensionImpl<typeof MadaraDexConfig>
 
     throw new CloudflareError(
       { url: chapterUrl, method: "GET" },
-      "MADARADEX IMAGE VERIFICATION: cdn.madaradex.org wants the site's Turnstile check before its images can load (HTTP 403). On the Discover tab press the cloud icon in the top-right corner, open this chapter page in the web view, tap \"Load chapter\" to finish the check, then close it and retry.",
+      "MADARADEX IMAGE VERIFICATION: cdn.madaradex.org wants the site's Turnstile check before its images can load (HTTP 403). Open Settings > Extensions > MadaraDex > \"Open MadaraDex to pass the check\", tap \"Load chapter\" on this chapter page, then come back and retry.",
     );
   }
 

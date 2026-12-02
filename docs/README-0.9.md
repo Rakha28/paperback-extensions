@@ -161,3 +161,17 @@ chapter" so the site's own JS runs Turnstile and sets `mdx_ready`, which the ext
 `cdn.madaradex.org`. That verification is per session and cannot be automated by the extension.
 
 HiperDex 3.3.4 -> 3.3.5, MadaraDex 3.3.5 -> 3.3.6.
+
+## 3.3.7 Cloudflare bypass settings row (2026-12-02)
+
+0.9 removed the 0.8 Discover-tab cloud button, so the "press the cloud icon" recovery text had no matching
+control. Both sources now declare `SETTINGS_FORM_PROVIDING` and expose a settings form with a `WebViewRow`
+("Open HiperDex / MadaraDex to pass the check"): the app opens the site in its own web view, the user finishes
+the check, and the cookies the web view collected are stored in the extension's `CookieStorageInterceptor`,
+which is also what the request interceptors read. MadaraDex re-opens the last chapter page the user read so
+"Load chapter" is right there, and the stored `mdx_ready` grant is forwarded to `cdn.madaradex.org` as before.
+The Cloudflare error messages now name that settings row instead of the missing cloud icon.
+
+The harness opens both settings forms, runs the web-view completion handler with a cookie and asserts the next
+request carries it (240 checks). HiperDex 3.3.5 -> 3.3.6, MadaraDex 3.3.6 -> 3.3.7.
+

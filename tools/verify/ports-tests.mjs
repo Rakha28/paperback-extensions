@@ -486,6 +486,28 @@ export async function verifyHiperDex(bundlePath) {
     return recorded[0].headers.referer;
   });
 
+  await checkAsync("HiperDex: settings form exposes the 0.9 Cloudflare bypass web view", async () => {
+    const form = await ext.getSettingsForm();
+    const rows = form.getSections().flatMap((section) => section.items);
+    const row = rows.find((item) => item.type === "webViewRow");
+    assert(row, "no webViewRow in the settings form; 0.9 has no Discover cloud button");
+    assertEqual(row.request.url, "https://hiperdex.com/", "the web view should open the site root");
+    assertEqual(row.request.method, "GET", "the web view request method");
+    assertEqual(row.request.headers.referer, "https://hiperdex.com/", "the web view must not be blocked as a hotlink");
+    const complete = runtime.Application.SelectorRegistry.selector(row.onComplete);
+    await complete([{ name: "cf_clearance", value: "harness-token", domain: "hiperdex.com", path: "/" }]);
+    await runtime.Application.scheduleRequest({ url: "https://hiperdex.com/", method: "GET" });
+    const homeRequests = runtime.requests.filter((entry) => entry.url === "https://hiperdex.com/");
+    const last = homeRequests[homeRequests.length - 1];
+    const cookieHeader = String(last.headers.Cookie ?? last.headers.cookie ?? "");
+    assert(
+      cookieHeader.indexOf("cf_clearance=harness-token") !== -1,
+      "cookies from the bypass web view must reach later requests, got: " + cookieHeader,
+    );
+    for (const cookie of ext.cookieStorage.cookies) ext.cookieStorage.deleteCookie(cookie);
+    return row.request.url;
+  });
+
   const details = await checkAsync("HiperDex: getMangaDetails('solo-leveling')", async () => {
     const value = await ext.getMangaDetails("solo-leveling");
     assert(value && value.mangaInfo, "getMangaDetails must return a SourceManga with mangaInfo");
@@ -852,6 +874,33 @@ export async function verifyMadaraDex(bundlePath) {
       "the CDN Referer must be the site, got: " + recorded[0].headers.referer,
     );
     return recorded[0].headers.referer;
+  });
+
+  await checkAsync("MadaraDex: settings form exposes the 0.9 Cloudflare bypass web view", async () => {
+    const form = await ext.getSettingsForm();
+    const rows = form.getSections().flatMap((section) => section.items);
+    const row = rows.find((item) => item.type === "webViewRow");
+    assert(row, "no webViewRow in the settings form; 0.9 has no Discover cloud button");
+    assertEqual(
+      row.request.url,
+      "https://madaradex.org/",
+      "with no chapter read yet the web view opens the site root",
+    );
+    const complete = runtime.Application.SelectorRegistry.selector(row.onComplete);
+    await complete([{ name: "mdx_ready", value: "6.1234567890", domain: ".madaradex.org", path: "/" }]);
+    await runtime.Application.scheduleRequest({
+      url: "https://cdn.madaradex.org/manga_test/chapter-1/0.webp",
+      method: "GET",
+    });
+    const recorded = runtime.requests.filter((entry) => entry.url.indexOf("https://cdn.madaradex.org/") === 0);
+    const last = recorded[recorded.length - 1];
+    const cookieHeader = String(last.headers.cookie ?? last.headers.Cookie ?? "");
+    assert(
+      cookieHeader.indexOf("mdx_ready=6.1234567890") !== -1,
+      "the grant stored from the web view must reach the CDN, got: " + cookieHeader,
+    );
+    for (const cookie of ext.cookieStorage.cookies) ext.cookieStorage.deleteCookie(cookie);
+    return row.request.url;
   });
 
   await checkAsync("MadaraDex: CDN requests carry the stored image-verification cookie", async () => {

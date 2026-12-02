@@ -76,7 +76,7 @@ function describeBody(body: string): string {
 function cloudflareError(): CloudflareError {
   return new CloudflareError(
     { url: `${DOMAIN}/`, method: "GET", headers: { referer: `${DOMAIN}/` } },
-    `Cloudflare is challenging ${DOMAIN}. On the Discover tab press the cloud icon in the top-right corner, finish the check in the web view and try again.`,
+    `Cloudflare is challenging ${DOMAIN}. Open Settings > Extensions > HiperDex > "Open HiperDex to pass the check", finish the check in the web view, then retry.`,
   );
 }
 
