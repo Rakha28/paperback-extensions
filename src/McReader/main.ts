@@ -3,6 +3,7 @@ import {
     CloudflareError,
     CookieStorageInterceptor,
     DiscoverSectionType,
+    Form,
     type Chapter,
     type ChapterDetails,
     type Cookie,
@@ -19,6 +20,8 @@ import {
 } from "@paperback/types";
 import type McReaderConfig from "./pbconfig";
 import { McReaderSearchForm } from "./forms";
+import { McReaderSettingsForm } from "./settings";
+import { BypassCookieJar } from "./bypassCookies";
 import {
     DISCOVER_SORTS,
     DOMAIN,
@@ -46,7 +49,8 @@ export class McReaderExtension implements ExtensionImpl<typeof McReaderConfig> {
         bufferInterval: 1,
         ignoreImages: true,
     });
-    private readonly interceptor = new McReaderInterceptor("main");
+    private readonly jar = new BypassCookieJar("McReader:bypassCookies");
+    private readonly interceptor = new McReaderInterceptor("main", this.jar);
     private readonly cookieStorage = new CookieStorageInterceptor({ storage: "stateManager" });
 
     async initialise(): Promise<void> {
@@ -150,11 +154,35 @@ export class McReaderExtension implements ExtensionImpl<typeof McReaderConfig> {
         return new McReaderSearchForm(genres, query);
     }
 
+    /** 0.9 entry point: Settings > Extensions > McReader > "Open McReader to pass the check". */
+    async getSettingsForm(): Promise<Form> {
+        const userAgent = await Application.getDefaultUserAgent();
+        return new McReaderSettingsForm({
+            siteUrl: DOMAIN,
+            webViewUrl: () => `${DOMAIN}/`,
+            webViewHeaders: () => ({ referer: `${DOMAIN}/`, "user-agent": userAgent }),
+            webViewCookies: () => this.jar.values(),
+            storeCookies: (cookies) => this.storeBypassCookies(cookies),
+        });
+    }
+
+    /** Persist the cookies the bypass web view collected and keep the extension's own copy. */
+    private async storeBypassCookies(cookies: Cookie[]): Promise<void> {
+        this.jar.record(cookies);
+        const now = Date.now();
+        for (const cookie of cookies) {
+            if (cookie.expires !== undefined && cookie.expires.getTime() <= now) continue;
+            this.cookieStorage.setCookie(cookie);
+        }
+    }
+
     async cloudflareBypassCompleted(
         _request: Request,
         cookies: Cookie[],
         _localStorage: Record<string, string>,
     ): Promise<void> {
+        // Keep our own copy: the app's cookie store can drop a clearance that still works.
+        this.jar.record(cookies);
         const now = Date.now();
         for (const cookie of cookies) {
             if (cookie.expires !== undefined && cookie.expires.getTime() <= now) continue;

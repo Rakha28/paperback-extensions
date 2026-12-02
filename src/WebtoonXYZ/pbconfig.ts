@@ -9,7 +9,7 @@ import { ContentRating, SourceIntents, type ExtensionInfo } from "@paperback/typ
 export default {
     name: "WebtoonXYZ",
     description: "Extension that pulls manga from www.webtoon.xyz",
-    version: "3.3.2",
+    version: "3.3.3",
     icon: "icon.png",
     language: "en",
     contentRating: ContentRating.ADULT,
@@ -20,5 +20,6 @@ export default {
         SourceIntents.SEARCH_RESULT_PROVIDING,
         SourceIntents.DISCOVER_SECTION_PROVIDING,
         SourceIntents.CLOUDFLARE_BYPASS_PROVIDING,
+        SourceIntents.SETTINGS_FORM_PROVIDING,
     ],
 } satisfies ExtensionInfo;

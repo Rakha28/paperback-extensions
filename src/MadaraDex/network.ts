@@ -12,6 +12,7 @@ import * as cheerio from "cheerio";
 import type { CheerioAPI } from "cheerio";
 import { DOMAIN, IMAGE_AUTH_COOKIE, LAST_CHAPTER_URL_STATE_KEY } from "./models";
 import { slugFromTitleUrl } from "./parsers";
+import { BypassCookieJar } from "./bypassCookies";
 
 /** Host that serves the (Turnstile-gated) chapter images. */
 export const CDN_HOST = "cdn.madaradex.org";
@@ -50,14 +51,15 @@ export function cloudflareBypassError(detail: string, resolutionUrl: string = `$
  */
 export class MadaraDexInterceptor extends PaperbackInterceptor {
   /**
-   * Optional accessor for the cookie store. The app's image loader may not attach the
-   * cookies the bypass produced, so CDN requests get `mdx_ready` set explicitly.
+   * Bypass session kept by the extension itself (see bypassCookies.ts). The app's image
+   * loader may not attach the cookies the bypass produced, and the cookie store can drop
+   * them by expiry, so CDN requests get `mdx_ready` set explicitly from here.
    */
-  constructor(
-    id: string,
-    private readonly cookies?: () => ReadonlyArray<Readonly<Cookie>>,
-  ) {
+  private readonly jar: BypassCookieJar;
+
+  constructor(id: string, jar: BypassCookieJar) {
     super(id);
+    this.jar = jar;
   }
 
   override async interceptRequest(request: Request): Promise<Request> {
@@ -67,13 +69,16 @@ export class MadaraDexInterceptor extends PaperbackInterceptor {
     if (isCdnUrl(request.url) || !hasHeader(headers, "referer")) {
       setHeader(headers, "referer", this.refererFor(request.url));
     }
-    if (isCdnUrl(request.url) && this.cookies !== undefined) {
-      const auth = this.cookies().find((cookie) => cookie.name === IMAGE_AUTH_COOKIE);
-      if (auth !== undefined) {
+    if (isCdnUrl(request.url)) {
+      // Only the image grant applies to the CDN; the site session must not travel there.
+      const grant = this.jar.values()[IMAGE_AUTH_COOKIE];
+      if (grant !== undefined) {
         const existing = headerValue(headers, "cookie");
-        const pair = `${auth.name}=${auth.value}`;
+        const pair = `${IMAGE_AUTH_COOKIE}=${grant}`;
         setHeader(headers, "cookie", existing ? `${existing}; ${pair}` : pair);
       }
+    } else {
+      this.jar.attach(request);
     }
     if (!hasHeader(headers, "user-agent")) setHeader(headers, "user-agent", await Application.getDefaultUserAgent());
     if (!hasHeader(headers, "accept")) setHeader(headers, "accept", HTML_ACCEPT);
@@ -86,6 +91,10 @@ export class MadaraDexInterceptor extends PaperbackInterceptor {
     response: Response,
     data: ArrayBuffer,
   ): Promise<ArrayBuffer> {
+    // Rotations (a refreshed mdx_ready, a new cf_clearance) arrive as Set-Cookie; keeping
+    // them means the next chapter does not need a new bypass.
+    this.jar.capture(response);
+
     // The CDN answers 403 when the Turnstile grant is missing or expired. Surface it
     // as a bypass prompt instead of an image that silently fails to render.
     if (isCdnUrl(request.url) && isCloudflareStatus(response.status)) {

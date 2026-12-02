@@ -10,6 +10,7 @@ import {
   BasicRateLimiter,
   CookieStorageInterceptor,
   DiscoverSectionType,
+  Form,
   type AdvancedSearchForm,
   type Chapter,
   type ChapterDetails,
@@ -28,10 +29,13 @@ import {
 import type MangahubConfig from "./pbconfig";
 import { decryptEncryptedPages } from "./crypto";
 import { MangahubSearchForm } from "./forms";
+import { MangahubSettingsForm } from "./settings";
+import { BypassCookieJar } from "./bypassCookies";
 import {
   API_LIMIT_EXCEEDED_MESSAGE,
   DISCOVER_PAGE_SIZE,
   DISCOVER_SECTION_MODS,
+  MH_DOMAIN,
   MHUB_ACCESS_COOKIE,
   MHUB_KEY_STATE_KEY,
   POPULAR_UPDATE_SECTION_ID,
@@ -69,7 +73,8 @@ export class MangahubExtension implements ExtensionImpl<typeof MangahubConfig> {
     ignoreImages: true,
   });
   private readonly cookieStorage = new CookieStorageInterceptor({ storage: "stateManager" });
-  private readonly interceptor = new MangahubInterceptor("main", this.cookieStorage);
+  private readonly jar = new BypassCookieJar("Mangahub:bypassCookies");
+  private readonly interceptor = new MangahubInterceptor("main", this.cookieStorage, this.jar);
 
   async initialise(): Promise<void> {
     this.cookieStorage.registerInterceptor();
@@ -349,12 +354,36 @@ export class MangahubExtension implements ExtensionImpl<typeof MangahubConfig> {
   // Cloudflare bypass
   // ---------------------------------------------------------------------------
 
+  /** 0.9 entry point: Settings > Extensions > Mangahub > "Open Mangahub to pass the check". */
+  async getSettingsForm(): Promise<Form> {
+    const userAgent = await Application.getDefaultUserAgent();
+    return new MangahubSettingsForm({
+      siteUrl: MH_DOMAIN,
+      webViewUrl: () => `${MH_DOMAIN}/`,
+      webViewHeaders: () => ({ referer: `${MH_DOMAIN}/`, "user-agent": userAgent }),
+      webViewCookies: () => this.jar.values(),
+      storeCookies: (cookies) => this.storeBypassCookies(cookies),
+    });
+  }
+
+  /** Persist the cookies the bypass web view collected and keep the extension's own copy. */
+  private async storeBypassCookies(cookies: Cookie[]): Promise<void> {
+    this.jar.record(cookies);
+    const now = Date.now();
+    for (const cookie of cookies) {
+      if (cookie.expires !== undefined && cookie.expires.getTime() <= now) continue;
+      this.cookieStorage.setCookie(cookie);
+    }
+  }
+
   async cloudflareBypassCompleted(
     request: Request,
     cookies: Cookie[],
     localStorage: Record<string, string>,
   ): Promise<void> {
     void request;
+    // Keep our own copy: the app's cookie store can drop a clearance that still works.
+    this.jar.record(cookies);
     const now = Date.now();
     for (const cookie of cookies) {
       if (cookie.expires && cookie.expires.getTime() <= now) continue;

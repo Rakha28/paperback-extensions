@@ -5,18 +5,28 @@ import type { Request, Response } from "@paperback/types";
 import * as cheerio from "cheerio";
 import type { CheerioAPI } from "cheerio";
 import { BROWSE_DATA_URL, DOMAIN, type McReaderBrowseData } from "./models";
+import { BypassCookieJar } from "./bypassCookies";
 
 /**
  * Replaces the 0.8 requestManager interceptor: every request carries the site referer and the
  * app's user agent.
  */
 export class McReaderInterceptor extends PaperbackInterceptor {
+    private readonly jar: BypassCookieJar;
+
+    constructor(id: string, jar: BypassCookieJar) {
+        super(id);
+        this.jar = jar;
+    }
+
     override async interceptRequest(request: Request): Promise<Request> {
         request.headers = {
             ...(request.headers ?? {}),
             referer: `${DOMAIN}/`,
             "user-agent": await Application.getDefaultUserAgent(),
         };
+        // Merge the bypass jar so a clearance the app's cookie store dropped still applies.
+        this.jar.attach(request);
         return request;
     }
 
@@ -25,6 +35,7 @@ export class McReaderInterceptor extends PaperbackInterceptor {
         _response: Response,
         data: ArrayBuffer,
     ): Promise<ArrayBuffer> {
+        this.jar.capture(_response);
         return data;
     }
 }
@@ -41,7 +52,7 @@ export async function requestHtml(url: string): Promise<CheerioAPI> {
     if (response.status === 403 || response.status === 503) {
         throw new CloudflareError(
             { url: DOMAIN, method: "GET" },
-            `CLOUDFLARE BYPASS ERROR: please go to the homepage of McReader and press the cloud icon (HTTP ${response.status} for ${url}).`,
+            `CLOUDFLARE BYPASS ERROR: open Settings > Extensions > McReader > "Open McReader to pass the check" and try again (HTTP ${response.status} for ${url}).`,
         );
     }
 
@@ -69,7 +80,7 @@ export async function requestJson<T>(url: string): Promise<T> {
     if (response.status === 403 || response.status === 503) {
         throw new CloudflareError(
             { url: DOMAIN, method: "GET" },
-            `CLOUDFLARE BYPASS ERROR: please go to the homepage of McReader and press the cloud icon (HTTP ${response.status} for ${url}).`,
+            `CLOUDFLARE BYPASS ERROR: open Settings > Extensions > McReader > "Open McReader to pass the check" and try again (HTTP ${response.status} for ${url}).`,
         );
     }
 

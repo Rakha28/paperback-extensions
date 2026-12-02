@@ -37,12 +37,14 @@ import type { CheerioAPI } from "cheerio";
 import type MadaraDexConfig from "./pbconfig";
 import { MadaraDexSearchForm } from "./forms";
 import { MadaraDexSettingsForm } from "./settings";
+import { BypassCookieJar } from "./bypassCookies";
 import {
   DISCOVER_SECTIONS,
   DOMAIN,
   GENRES_STATE_KEY,
   GENRES_STATE_TTL_MS,
   HOME_CACHE_TTL_MS,
+  IMAGE_AUTH_COOKIE,
   LAST_CHAPTER_URL_STATE_KEY,
   LEGACY_MANGA_IDS_MAX,
   LEGACY_MANGA_ID_STATE_KEY,
@@ -108,8 +110,10 @@ export class MadaraDexExtension implements ExtensionImpl<typeof MadaraDexConfig>
     bufferInterval: 1,
     ignoreImages: true,
   });
-  private readonly interceptor = new MadaraDexInterceptor("main", () => this.cookieStorage.cookies);
+  /** Bypass session kept by the extension itself (see bypassCookies.ts). */
+  private readonly jar = new BypassCookieJar("MadaraDex:bypassCookies");
   private readonly cookieStorage = new CookieStorageInterceptor({ storage: "stateManager" });
+  private readonly interceptor = new MadaraDexInterceptor("main", this.jar);
 
   /** Cached home document so the three discover sections share one request. */
   private homeCache?: { fetchedAt: number; $: CheerioAPI };
@@ -129,6 +133,8 @@ export class MadaraDexExtension implements ExtensionImpl<typeof MadaraDexConfig>
   // ---------------------------------------------------------------------------
 
   async getSettingsForm(): Promise<Form> {
+    // Resolved once: the app's own user agent, so the site does not treat the web view as a bot.
+    const userAgent = await Application.getDefaultUserAgent();
     return new MadaraDexSettingsForm({
       siteUrl: DOMAIN,
       // The image check runs on a chapter page; reopen the last one the user read so
@@ -139,6 +145,10 @@ export class MadaraDexExtension implements ExtensionImpl<typeof MadaraDexConfig>
           ? lastChapterUrl.trim()
           : `${DOMAIN}/`;
       },
+      webViewHeaders: () => ({ referer: `${DOMAIN}/`, "user-agent": userAgent }),
+      // Seeding the stored session gives the web view the grant that already passed; the app
+      // may ignore it, but it costs nothing and skips a check when it does not.
+      webViewCookies: () => this.jar.values(),
       storeCookies: async (cookies) => {
         this.storeBypassCookies(cookies);
       },
@@ -150,6 +160,7 @@ export class MadaraDexExtension implements ExtensionImpl<typeof MadaraDexConfig>
    * `mdx_ready` grant (and any Cloudflare cookie) on later requests.
    */
   private storeBypassCookies(cookies: Cookie[]): void {
+    this.jar.record(cookies);
     for (const cookie of cookies) {
       if (typeof cookie?.name !== "string" || cookie.name === "") continue;
       if (typeof cookie.value !== "string") continue;
@@ -335,7 +346,7 @@ export class MadaraDexExtension implements ExtensionImpl<typeof MadaraDexConfig>
   private async assertChapterImagesAccessible(pages: readonly string[], chapterUrl: string): Promise<void> {
     const firstPage = pages[0];
     if (firstPage === undefined) return;
-    const storedCookie = hasImageAuthCookie(this.cookieStorage.cookies);
+    const storedCookie = this.jar.has(IMAGE_AUTH_COOKIE) || hasImageAuthCookie(this.cookieStorage.cookies);
 
     const probe = await probeImageAccess(firstPage, chapterUrl);
     if (probe !== "blocked") return;
@@ -535,6 +546,8 @@ export class MadaraDexExtension implements ExtensionImpl<typeof MadaraDexConfig>
     cookies: Cookie[],
     _localStorage: Record<string, string>,
   ): Promise<void> {
+    // The jar is what later requests read; the cookie store keeps the app's own loader covered.
+    this.jar.record(cookies);
     const now = Date.now();
     for (const cookie of cookies) {
       if (cookie.expires !== undefined && cookie.expires.getTime() <= now) continue;

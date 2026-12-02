@@ -29,6 +29,7 @@ import {
   type MangahubGraphQLError,
 } from "./models";
 import { isRecord } from "./parsers";
+import { BypassCookieJar } from "./bypassCookies";
 
 /** Read the cached/context mhub_access key (0.8 getMhubAccess). */
 export function getMhubAccess(cookieStorage: CookieStorageInterceptor): string {
@@ -48,8 +49,8 @@ export function getMhubAccess(cookieStorage: CookieStorageInterceptor): string {
 export function assertNotCloudflare(response: Response): void {
   if (response.status === 403 || response.status === 503) {
     throw new CloudflareError(
-      { url: MH_DOMAIN, method: "GET" },
-      `Cloudflare bypass is required to access ${MH_DOMAIN}. Open the Cloudflare bypass for Mangahub and try again.`,
+      { url: MH_DOMAIN, method: "GET", headers: { referer: `${MH_DOMAIN}/` } },
+      `Cloudflare bypass is required to access ${MH_DOMAIN}. Open Settings > Extensions > Mangahub > "Open Mangahub to pass the check", then try again.`,
     );
   }
 }
@@ -281,10 +282,12 @@ export async function loadGenres(): Promise<MangahubGenre[]> {
 /** Main interceptor: Referer/Origin/User-Agent plus x-mhub-access when known (0.8). */
 export class MangahubInterceptor extends PaperbackInterceptor {
   private readonly cookieStorage: CookieStorageInterceptor;
+  private readonly jar: BypassCookieJar;
 
-  constructor(id: string, cookieStorage: CookieStorageInterceptor) {
+  constructor(id: string, cookieStorage: CookieStorageInterceptor, jar: BypassCookieJar) {
     super(id);
     this.cookieStorage = cookieStorage;
+    this.jar = jar;
   }
 
   override async interceptRequest(request: Request): Promise<Request> {
@@ -298,6 +301,12 @@ export class MangahubInterceptor extends PaperbackInterceptor {
     if (mhubAccess) {
       headers["x-mhub-access"] = mhubAccess;
     }
+    // The bypass jar survives the cookie store dropping its copy; merge it back in.
+    this.jar.attach(request);
+    const jarredAccess = this.jar.values()[MHUB_ACCESS_COOKIE];
+    if (jarredAccess !== undefined && headers["x-mhub-access"] === undefined) {
+      headers["x-mhub-access"] = jarredAccess;
+    }
     request.headers = headers;
     // NOTE: 0.8 mutated the request in place and returned it; keeping that
     // behaviour means the app's later cookie serialisation lands on the queued
@@ -310,6 +319,7 @@ export class MangahubInterceptor extends PaperbackInterceptor {
     _response: Response,
     data: ArrayBuffer,
   ): Promise<ArrayBuffer> {
+    this.jar.capture(_response);
     return data;
   }
 }

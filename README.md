@@ -30,14 +30,17 @@ The repository root is served from the `gh-pages` branch (built bundles: `versio
 
 | Extension | Site | Version | Notes |
 | --- | --- | --- | --- |
-| **HiperDex** | https://hiperdex.com (also served on hiperdex.tv) | 3.3.6 | New client-rendered tRPC SPA; accepts 0.8-era chapter ids |
-| **MadaraDex** | https://madaradex.org | 3.3.8 | Custom `madaradex-reader` Madara theme; resolves legacy numeric manga ids |
-| **WebtoonXYZ** | https://www.webtoon.xyz | 3.3.2 | Standard WordPress Madara theme |
-| **Mangahub** | https://mangahub.io | 3.2.1 | GraphQL + `enc:v1` AES-GCM chapter decryption |
-| **McReader** | https://mcreader.net | 2.1.4 | Cheerio scraping; JSON `/browse-comics/data/` grid |
+| **HiperDex** | https://hiperdex.com (also served on hiperdex.tv) | 3.3.7 | New client-rendered tRPC SPA; accepts 0.8-era chapter ids |
+| **MadaraDex** | https://madaradex.org | 3.3.9 | Custom `madaradex-reader` Madara theme; resolves legacy numeric manga ids |
+| **WebtoonXYZ** | https://www.webtoon.xyz | 3.3.3 | Standard WordPress Madara theme |
+| **Mangahub** | https://mangahub.io | 3.2.2 | GraphQL + `enc:v1` AES-GCM chapter decryption |
+| **McReader** | https://mcreader.net | 2.1.5 | Cheerio scraping; JSON `/browse-comics/data/` grid |
 
 All five provide chapter lists (newest first), chapter pages, search, discover sections, and a Cloudflare
-bypass (403/503 raises `CloudflareError` so the app can open its bypass web view and then store the cookies).
+bypass: 403/503 raises `CloudflareError` so the app can open its bypass web view, and every source exposes the
+same manual entry under **Settings > Extensions > <name> > "Open <name> to pass the check"**. Each source also
+keeps its own copy of the bypass cookies in application state, so requests still carry the clearance when the
+app's cookie store drops it.
 
 **HiperDex** — the site was relaunched as a client-rendered SPA with no server HTML; everything is read from
 its own tRPC API (`GET /api/trpc/<procedure>` with the site's build-time `x-cfg-auth` key, superjson framing).

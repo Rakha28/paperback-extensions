@@ -1383,6 +1383,38 @@ export async function verifyWebtoonXYZ(bundlePath) {
     return runtime.interceptors.map((entry) => entry.id);
   });
 
+  await checkAsync("WebtoonXYZ: settings form exposes the 0.9 Cloudflare bypass web view", async () => {
+    const form = await ext.getSettingsForm();
+    const rows = form.getSections().flatMap((section) => section.items);
+    const row = rows.find((item) => item.type === "webViewRow");
+    assert(row, "no webViewRow in the settings form; 0.9 has no Discover cloud button");
+    assertEqual(row.request.url, "https://www.webtoon.xyz/", "the web view should open the site root");
+    assertEqual(row.request.method, "GET", "the web view request method");
+    assertEqual(row.request.headers.referer, "https://www.webtoon.xyz/", "the web view must not be blocked as a hotlink");
+    const complete = runtime.Application.SelectorRegistry.selector(row.onComplete);
+    await complete([{ name: "cf_clearance", value: "harness-token", domain: ".webtoon.xyz", path: "/" }]);
+
+    await runtime.Application.scheduleRequest({ url: "https://www.webtoon.xyz/", method: "GET" });
+    let recorded = runtime.requests.filter((entry) => entry.url === "https://www.webtoon.xyz/").pop();
+    let cookieHeader = String(recorded.headers.Cookie ?? recorded.headers.cookie ?? "");
+    assert(
+      cookieHeader.indexOf("cf_clearance=harness-token") !== -1,
+      "cookies from the bypass web view must reach later requests, got: " + cookieHeader,
+    );
+
+    // The extension keeps its own copy, so losing the app cookie store entry keeps the clearance.
+    for (const cookie of ext.cookieStorage.cookies) ext.cookieStorage.deleteCookie(cookie);
+    await runtime.Application.scheduleRequest({ url: "https://www.webtoon.xyz/", method: "GET" });
+    recorded = runtime.requests.filter((entry) => entry.url === "https://www.webtoon.xyz/").pop();
+    cookieHeader = String(recorded.headers.Cookie ?? recorded.headers.cookie ?? "");
+    assert(
+      cookieHeader.indexOf("cf_clearance=harness-token") !== -1,
+      "the bypass jar must survive the cookie store dropping the cookie, got: " + cookieHeader,
+    );
+
+    ext.jar.clear();
+    return row.request.url;
+  });
   const details = await checkAsync("WebtoonXYZ: getMangaDetails('11732')", async () => {
     const value = await ext.getMangaDetails("11732");
     assert(value && value.mangaInfo, "getMangaDetails must return a SourceManga with mangaInfo");

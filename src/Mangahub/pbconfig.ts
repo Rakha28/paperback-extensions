@@ -3,7 +3,7 @@ import { ContentRating, SourceIntents, type ExtensionInfo } from "@paperback/typ
 export default {
   name: "Mangahub",
   description: "Extension that pulls manga from mangahub.io",
-  version: "3.2.1",
+  version: "3.2.2",
   icon: "icon.png",
   language: "en",
   contentRating: ContentRating.MATURE,
@@ -14,5 +14,6 @@ export default {
     SourceIntents.SEARCH_RESULT_PROVIDING,
     SourceIntents.DISCOVER_SECTION_PROVIDING,
     SourceIntents.CLOUDFLARE_BYPASS_PROVIDING,
+    SourceIntents.SETTINGS_FORM_PROVIDING,
   ],
 } satisfies ExtensionInfo;

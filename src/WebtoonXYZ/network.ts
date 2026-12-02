@@ -18,6 +18,7 @@ import {
     type MangaPath,
 } from "./models";
 import { parseCanonicalPath, parseGenres, parsePostId } from "./parsers";
+import { BypassCookieJar } from "./bypassCookies";
 
 /**
  * HTTP layer: replaces the 0.8 requestManager interceptor + request helpers and keeps the
@@ -25,12 +26,21 @@ import { parseCanonicalPath, parseGenres, parsePostId } from "./parsers";
  */
 
 const CLOUDFLARE_MESSAGE =
-    "CLOUDFLARE BYPASS ERROR: Please go to the homepage of " +
+    "CLOUDFLARE BYPASS ERROR: open Settings > Extensions > WebtoonXYZ > " +
+    '"Open WebtoonXYZ to pass the check" and try again. ' +
+    "The Cloudflare bypass is required to access " +
     DOMAIN +
-    " and press the cloud icon. The Cloudflare bypass is required to access this source.";
+    ".";
 
 /** Every request carries the site referer/origin, the app user agent and 0.8's adult cookies. */
 export class WebtoonXYZInterceptor extends PaperbackInterceptor {
+    private readonly jar: BypassCookieJar;
+
+    constructor(id: string, jar: BypassCookieJar) {
+        super(id);
+        this.jar = jar;
+    }
+
     override async interceptRequest(request: Request): Promise<Request> {
         request.headers = {
             ...(request.headers ?? {}),
@@ -44,6 +54,8 @@ export class WebtoonXYZInterceptor extends PaperbackInterceptor {
             "wpmanga-adault": "1",
             "toonily-mature": "1",
         };
+        // Merge the bypass jar so a clearance the app's cookie store dropped still applies.
+        this.jar.attach(request);
         return request;
     }
 
@@ -52,6 +64,7 @@ export class WebtoonXYZInterceptor extends PaperbackInterceptor {
         _response: Response,
         data: ArrayBuffer,
     ): Promise<ArrayBuffer> {
+        this.jar.capture(_response);
         return data;
     }
 }

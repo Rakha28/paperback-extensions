@@ -26,6 +26,7 @@ import {
   type ApiCredentials,
 } from "./models";
 import { isRecord } from "./parsers";
+import { BypassCookieJar } from "./bypassCookies";
 
 /** Hard cap from the 0.8 module: one retry each for key rotation and protocol. */
 const MAX_ATTEMPTS = 4;
@@ -401,6 +402,17 @@ export class HiperDexApi {
 // --- Interceptor: browser headers + Cloudflare detection. ---
 
 export class HiperDexInterceptor extends PaperbackInterceptor {
+  /**
+   * Second copy of the bypass session (see bypassCookies.ts): the app's cookie store is not
+   * the only place a clearance can disappear from.
+   */
+  private readonly jar: BypassCookieJar;
+
+  constructor(id: string, jar: BypassCookieJar) {
+    super(id);
+    this.jar = jar;
+  }
+
   override async interceptRequest(request: Request): Promise<Request> {
     const headers: Record<string, string> = request.headers ?? {};
     const isApi = request.url.startsWith(`${DOMAIN}${API_PATH}/`);
@@ -431,6 +443,9 @@ export class HiperDexInterceptor extends PaperbackInterceptor {
     }
 
     request.headers = headers;
+    // Images come from a separate host that never sees the site session; API + page requests
+    // get it merged in so a clearance the cookie store dropped still goes out.
+    if (!isImage) this.jar.attach(request);
     return request;
   }
 
@@ -439,6 +454,10 @@ export class HiperDexInterceptor extends PaperbackInterceptor {
     response: Response,
     data: ArrayBuffer,
   ): Promise<ArrayBuffer> {
+    // Rotations (a refreshed cf_clearance, a new session) arrive as Set-Cookie; keeping them
+    // means the next request does not need a new bypass.
+    this.jar.capture(response);
+
     // Only blocked replies are inspected, so image bodies never get decoded.
     const mitigated = headerValue(response.headers, "cf-mitigated").toLowerCase();
     if (mitigated === "challenge") throw cloudflareError();

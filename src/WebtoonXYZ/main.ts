@@ -3,6 +3,7 @@ import {
     CloudflareError,
     CookieStorageInterceptor,
     DiscoverSectionType,
+    Form,
     type AdvancedSearchForm,
     type Chapter,
     type ChapterDetails,
@@ -21,6 +22,8 @@ import {
 } from "@paperback/types";
 import type WebtoonXYZConfig from "./pbconfig";
 import { WebtoonXYZSearchForm } from "./forms";
+import { WebtoonXYZSettingsForm } from "./settings";
+import { BypassCookieJar } from "./bypassCookies";
 import {
     DIRECTORY_PATH,
     DISCOVER_INITIAL_PAGE_SIZE,
@@ -81,7 +84,8 @@ export class WebtoonXYZExtension implements ExtensionImpl<typeof WebtoonXYZConfi
         ignoreImages: true,
     });
     private readonly cookieStorage = new CookieStorageInterceptor({ storage: "stateManager" });
-    private readonly interceptor = new WebtoonXYZInterceptor("main");
+    private readonly jar = new BypassCookieJar("WebtoonXYZ:bypassCookies");
+    private readonly interceptor = new WebtoonXYZInterceptor("main", this.jar);
 
     private readonly discoverCache = new Map<
         string,
@@ -373,6 +377,28 @@ export class WebtoonXYZExtension implements ExtensionImpl<typeof WebtoonXYZConfi
     // Cloudflare bypass
     // -----------------------------------------------------------------------
 
+    /** 0.9 entry point: Settings > Extensions > WebtoonXYZ > "Open WebtoonXYZ to pass the check". */
+    async getSettingsForm(): Promise<Form> {
+        const userAgent = await Application.getDefaultUserAgent();
+        return new WebtoonXYZSettingsForm({
+            siteUrl: DOMAIN,
+            webViewUrl: () => `${DOMAIN}/`,
+            webViewHeaders: () => ({ referer: `${DOMAIN}/`, "user-agent": userAgent }),
+            webViewCookies: () => this.jar.values(),
+            storeCookies: (cookies) => this.storeBypassCookies(cookies),
+        });
+    }
+
+    /** Persist the cookies the bypass web view collected and keep the extension's own copy. */
+    private async storeBypassCookies(cookies: Cookie[]): Promise<void> {
+        this.jar.record(cookies);
+        const now = Date.now();
+        for (const cookie of cookies) {
+            if (cookie.expires !== undefined && cookie.expires.getTime() <= now) continue;
+            this.cookieStorage.setCookie(cookie);
+        }
+    }
+
     async cloudflareBypassCompleted(
         request: Request,
         cookies: Cookie[],
@@ -380,6 +406,8 @@ export class WebtoonXYZExtension implements ExtensionImpl<typeof WebtoonXYZConfi
     ): Promise<void> {
         void request;
         void localStorage; // 0.8 had no localStorage-backed state to restore on this site.
+        // Keep our own copy: the app's cookie store can drop a clearance that still works.
+        this.jar.record(cookies);
         const now = Date.now();
         for (const cookie of cookies) {
             if (cookie.expires !== undefined && cookie.expires.getTime() <= now) continue;

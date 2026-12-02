@@ -30,6 +30,7 @@ import {
 import type HiperDexConfig from "./pbconfig";
 import { HiperDexSearchForm } from "./forms";
 import { HiperDexSettingsForm } from "./settings";
+import { BypassCookieJar } from "./bypassCookies";
 import {
   DEFAULT_SORT,
   DOMAIN,
@@ -100,7 +101,9 @@ export class HiperDexExtension implements ExtensionImpl<typeof HiperDexConfig> {
     ignoreImages: true,
   });
   private readonly cookieStorage = new CookieStorageInterceptor({ storage: "stateManager" });
-  private readonly interceptor = new HiperDexInterceptor("main");
+  /** Bypass session kept by the extension itself (see bypassCookies.ts). */
+  private readonly jar = new BypassCookieJar("HiperDex:bypassCookies");
+  private readonly interceptor = new HiperDexInterceptor("main", this.jar);
   private readonly api = new HiperDexApi();
 
   async initialise(): Promise<void> {
@@ -114,9 +117,15 @@ export class HiperDexExtension implements ExtensionImpl<typeof HiperDexConfig> {
   // ---------------------------------------------------------------------------
 
   async getSettingsForm(): Promise<Form> {
+    // Resolved once: the app's own user agent, so the site does not treat the web view as a bot.
+    const userAgent = await Application.getDefaultUserAgent();
     return new HiperDexSettingsForm({
       siteUrl: DOMAIN,
       webViewUrl: () => `${DOMAIN}/`,
+      webViewHeaders: () => ({ referer: `${DOMAIN}/`, "user-agent": userAgent }),
+      // Seeding the stored session gives the web view the clearance that already passed; the
+      // app may ignore it, but it costs nothing and skips a check when it does not.
+      webViewCookies: () => this.jar.values(),
       storeCookies: async (cookies) => {
         this.storeBypassCookies(cookies);
       },
@@ -129,6 +138,7 @@ export class HiperDexExtension implements ExtensionImpl<typeof HiperDexConfig> {
    * same store the request interceptor forwards.
    */
   private storeBypassCookies(cookies: Cookie[]): void {
+    this.jar.record(cookies);
     for (const cookie of cookies) {
       if (typeof cookie?.name !== "string" || cookie.name === "") continue;
       if (typeof cookie.value !== "string") continue;
@@ -511,6 +521,8 @@ export class HiperDexExtension implements ExtensionImpl<typeof HiperDexConfig> {
     cookies: Cookie[],
     _localStorage: Record<string, string>,
   ): Promise<void> {
+    // The jar is what later requests read; the cookie store keeps the app's own loader covered.
+    this.jar.record(cookies);
     const now = Date.now();
     for (const cookie of cookies) {
       if (cookie.expires !== undefined && cookie.expires.getTime() <= now) continue;

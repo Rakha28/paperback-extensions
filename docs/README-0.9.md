@@ -187,3 +187,25 @@ still forwarded to `cdn.madaradex.org`, so a chapter whose grant is still valid 
 The harness now opens a chapter with a stored grant and asserts the CDN probe still runs (241 checks).
 MadaraDex 3.3.7 -> 3.3.8.
 
+## 3.3.9 all five sources: settings row + bypass cookie jar (2026-12-03)
+
+The settings row from 3.3.7 only existed for HiperDex and MadaraDex; Mangahub, McReader and WebtoonXYZ still
+declared `CLOUDFLARE_BYPASS_PROVIDING` with no way to start a bypass on 0.9, and their errors still told the
+user to press the 0.8 Discover-tab cloud icon. All three now declare `SETTINGS_FORM_PROVIDING` and expose the
+same form: a label plus a `WebViewRow` ("Open Mangahub / McReader / WebtoonXYZ to pass the check") that opens the
+site in the app's web view with the app user agent and site referer; completing it stores the collected cookies
+through each source's `CookieStorageInterceptor`, and the recovery messages name that row instead of the icon.
+
+Every source (all five) also gained a `BypassCookieJar`: a small name -> value copy of the bypass cookies in
+application state, fed by the web view's completion handler and by `Set-Cookie` on every response, merged into
+outgoing requests by the request interceptors. 0.9's cookie store only hands back cookies whose expiry it can
+parse, and a clearance that disappears that way is indistinguishable from a fresh challenge, so the user was
+asked to pass a check that had already passed. The jar skips and deletes expired or emptied cookies, and the
+MadaraDex CDN request still sends only its `mdx_ready` grant. The approach mirrors the per-source session jar
+the rest of the 0.9 ecosystem (kitty-extensions) uses for the same failure.
+
+The harness now opens all five settings forms, runs the completion handler with a cookie, asserts the next
+request carries it, deletes the cookie store entry and asserts the jar still applies it (244 checks).
+HiperDex 3.3.6 -> 3.3.7, MadaraDex 3.3.8 -> 3.3.9, Mangahub 3.2.1 -> 3.2.2, McReader 2.1.4 -> 2.1.5,
+WebtoonXYZ 3.3.2 -> 3.3.3.
+
