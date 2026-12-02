@@ -174,4 +174,16 @@ The Cloudflare error messages now name that settings row instead of the missing 
 
 The harness opens both settings forms, runs the web-view completion handler with a cookie and asserts the next
 request carries it (240 checks). HiperDex 3.3.5 -> 3.3.6, MadaraDex 3.3.6 -> 3.3.7.
+## 3.3.8 per-chapter image check (2026-12-03)
+
+The site grants chapter images per chapter, but `assertChapterImagesAccessible` returned early whenever any
+`mdx_ready` cookie was stored, so opening a new chapter skipped the probe and the reader failed with the raw
+`Custom response serializer failed with error: CLOUDFLARE BYPASS ERROR ...` instead of offering the bypass web
+view. The early return is gone: every `getChapterDetails` probes the first page and, when the CDN answers 403,
+throws `CloudflareError` for that chapter page, which is the request the app turns into its bypass prompt. The
+message now says why a stored grant is not enough ("the site grants images per chapter"). The stored cookie is
+still forwarded to `cdn.madaradex.org`, so a chapter whose grant is still valid opens without any prompt.
+
+The harness now opens a chapter with a stored grant and asserts the CDN probe still runs (241 checks).
+MadaraDex 3.3.7 -> 3.3.8.
 

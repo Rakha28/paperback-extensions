@@ -1096,6 +1096,32 @@ export async function verifyMadaraDex(bundlePath) {
           );
           return request.url;
         });
+
+        await checkAsync("MadaraDex: a stored grant still re-probes the per-chapter image check", async () => {
+          await ext.cloudflareBypassCompleted(
+            { url: "https://madaradex.org/", method: "GET" },
+            [
+              {
+                name: "mdx_ready",
+                value: "6.1111111111",
+                domain: ".madaradex.org",
+                path: "/",
+                expires: new Date(Date.now() + 3600 * 1000),
+              },
+            ],
+            {},
+          );
+          const cdn = (request) => request.url.indexOf("https://cdn.madaradex.org/") === 0;
+          const before = runtime.requests.filter(cdn).length;
+          await ext.getChapterDetails(chapters[0]);
+          const after = runtime.requests.filter(cdn).length;
+          assert(
+            after > before,
+            "a stored mdx_ready must not skip the first-page probe: the site grants images per chapter",
+          );
+          for (const cookie of ext.cookieStorage.cookies) ext.cookieStorage.deleteCookie(cookie);
+          return after - before;
+        });
       }
     }
   }

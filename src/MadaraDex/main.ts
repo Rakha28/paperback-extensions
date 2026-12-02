@@ -326,7 +326,8 @@ export class MadaraDexExtension implements ExtensionImpl<typeof MadaraDexConfig>
   /**
    * Throw a CloudflareError when the image CDN refuses the first page, so the app opens
    * its bypass web view on the chapter page (the site's JS then runs Turnstile and sets
-   * `mdx_ready`). Skipped entirely when that cookie is already stored.
+   * `mdx_ready`). Probed on every chapter: the site grants image access per chapter, so a
+   * stored cookie does not mean this chapter is still allowed.
    *
    * NOTE: this is best effort by design - the app's own image loader does not go through
    * our interceptors, so a stored cookie does not guarantee the images render.
@@ -334,14 +335,16 @@ export class MadaraDexExtension implements ExtensionImpl<typeof MadaraDexConfig>
   private async assertChapterImagesAccessible(pages: readonly string[], chapterUrl: string): Promise<void> {
     const firstPage = pages[0];
     if (firstPage === undefined) return;
-    if (hasImageAuthCookie(this.cookieStorage.cookies)) return;
+    const storedCookie = hasImageAuthCookie(this.cookieStorage.cookies);
 
     const probe = await probeImageAccess(firstPage, chapterUrl);
     if (probe !== "blocked") return;
 
     throw new CloudflareError(
       { url: chapterUrl, method: "GET" },
-      "MADARADEX IMAGE VERIFICATION: cdn.madaradex.org wants the site's Turnstile check before its images can load (HTTP 403). Open Settings > Extensions > MadaraDex > \"Open MadaraDex to pass the check\", tap \"Load chapter\" on this chapter page, then come back and retry.",
+      storedCookie
+        ? "MADARADEX IMAGE CHECK: the site grants images per chapter, so the check that worked for an earlier chapter no longer covers this one (HTTP 403). Open Settings > Extensions > MadaraDex > \"Open MadaraDex to pass the check\", tap \"Load chapter\" on this chapter page, then come back and retry."
+        : "MADARADEX IMAGE CHECK: cdn.madaradex.org wants the site's Turnstile check before its images can load (HTTP 403). Open Settings > Extensions > MadaraDex > \"Open MadaraDex to pass the check\", tap \"Load chapter\" on this chapter page, then come back and retry.",
     );
   }
 
