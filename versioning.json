@@ -1,0 +1,152 @@
+{
+  "buildTime": "2026-12-05T09:11:48.234Z",
+  "builtWith": {
+    "toolchain": "1.0.0-alpha.95",
+    "types": "1.0.0-alpha.95"
+  },
+  "repository": {
+    "name": "Paperback Extensions (0.9)",
+    "description": "Paperback 0.9 extensions for HiperDex, MadaraDex, WebtoonXYZ, Mangahub and McReader"
+  },
+  "sources": [
+    {
+      "name": "HiperDex",
+      "description": "Extension that pulls manga from hiperdex.com",
+      "version": "3.3.7",
+      "icon": "icon.png",
+      "language": "en",
+      "contentRating": "ADULT",
+      "badges": [
+        {
+          "label": "18+",
+          "textColor": "#000000",
+          "backgroundColor": "#EAB308"
+        }
+      ],
+      "developers": [
+        {
+          "name": "Rakha28",
+          "website": "https://github.com/Rakha28"
+        }
+      ],
+      "capabilities": [
+        1,
+        64,
+        4,
+        16,
+        32
+      ],
+      "id": "HiperDex"
+    },
+    {
+      "name": "MadaraDex",
+      "description": "Extension that pulls manga from madaradex.org",
+      "version": "3.4.0",
+      "icon": "icon.png",
+      "language": "en",
+      "contentRating": "ADULT",
+      "badges": [
+        {
+          "label": "18+",
+          "textColor": "#000000",
+          "backgroundColor": "#EAB308"
+        }
+      ],
+      "developers": [
+        {
+          "name": "Rakha28",
+          "website": "https://github.com/Rakha28"
+        }
+      ],
+      "capabilities": [
+        1,
+        64,
+        4,
+        16,
+        32
+      ],
+      "id": "MadaraDex"
+    },
+    {
+      "name": "Mangahub",
+      "description": "Extension that pulls manga from mangahub.io",
+      "version": "3.2.2",
+      "icon": "icon.png",
+      "language": "en",
+      "contentRating": "MATURE",
+      "badges": [
+        {
+          "label": "Buggy",
+          "textColor": "#ffffff",
+          "backgroundColor": "#991B1B"
+        }
+      ],
+      "developers": [
+        {
+          "name": "Rakha28",
+          "website": "https://github.com/Rakha28"
+        }
+      ],
+      "capabilities": [
+        1,
+        64,
+        4,
+        16,
+        32
+      ],
+      "id": "Mangahub"
+    },
+    {
+      "name": "McReader",
+      "description": "Extension that pulls manga from mcreader.net (Manga-Raw.club)",
+      "version": "2.2.0",
+      "icon": "icon.png",
+      "language": "en",
+      "contentRating": "MATURE",
+      "badges": [],
+      "developers": [
+        {
+          "name": "Rakha28",
+          "website": "https://github.com/Rakha28"
+        }
+      ],
+      "capabilities": [
+        1,
+        64,
+        4,
+        16,
+        32
+      ],
+      "id": "McReader"
+    },
+    {
+      "name": "WebtoonXYZ",
+      "description": "Extension that pulls manga from www.webtoon.xyz",
+      "version": "3.4.0",
+      "icon": "icon.png",
+      "language": "en",
+      "contentRating": "ADULT",
+      "badges": [
+        {
+          "label": "18+",
+          "textColor": "#000000",
+          "backgroundColor": "#EAB308"
+        }
+      ],
+      "developers": [
+        {
+          "name": "Rakha28",
+          "website": "https://github.com/Rakha28"
+        }
+      ],
+      "capabilities": [
+        1,
+        64,
+        4,
+        16,
+        32
+      ],
+      "id": "WebtoonXYZ"
+    }
+  ]
+}

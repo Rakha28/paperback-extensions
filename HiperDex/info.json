@@ -1,0 +1,1 @@
+{"name":"HiperDex","description":"Extension that pulls manga from hiperdex.com","version":"3.3.7","icon":"icon.png","language":"en","contentRating":"ADULT","badges":[{"label":"18+","textColor":"#000000","backgroundColor":"#EAB308"}],"developers":[{"name":"Rakha28","website":"https://github.com/Rakha28"}],"capabilities":[1,64,4,16,32],"id":"HiperDex"}
