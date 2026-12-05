@@ -49,6 +49,26 @@ export function createMangahubHandlers() {
         if (/latestPopular/i.test(query)) {
           return JSON.stringify({ data: { latestPopular: [mangaRow(21, "popular-update-1"), mangaRow(22, "popular-update-2")] } });
         }
+        if (/latest\s*\(/i.test(query)) {
+          const offset = Number(/offset:\s*(\d+)/i.exec(query)?.[1] ?? "0");
+          const rows = offset === 0
+            ? [
+                {
+                  id: 51,
+                  title: "Update One",
+                  slug: "update-one",
+                  image: "mh/update-one.jpg",
+                  latestChapter: 7,
+                  chapters: [
+                    { id: 1, number: 6, title: "Six", date: "2025-02-01T00:00:00.000Z" },
+                    { id: 2, number: 7, title: "Seven", date: "2025-02-02T00:00:00.000Z" },
+                  ],
+                },
+                { id: 52, title: "Update Two", slug: "update-two", image: "", latestChapter: 3, chapters: [] },
+              ]
+            : [];
+          return JSON.stringify({ data: { latest: rows } });
+        }
         if (/genres\s*\{/i.test(query)) {
           return JSON.stringify({ data: { genres: [
             { id: 1, slug: "action", title: "Action" },
@@ -105,7 +125,7 @@ export function createMangahubHandlers() {
                   id: 32, title: "Beta Title", slug: "beta", image: "", latestChapter: 4, genres: "Action, Fantasy",
                 }, ...(includesAlt ? [mangaRow(33, "gamma")] : [])]
               : [mangaRow(34, "delta")];
-            return JSON.stringify({ data: { search: { rows } } });
+            return JSON.stringify({ data: { search: { rows, count: 4 } } });
           }
           if (/mod:/i.test(query)) {
             state.discoverHits = (state.discoverHits ?? 0) + 1;

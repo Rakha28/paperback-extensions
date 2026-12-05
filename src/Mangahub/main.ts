@@ -33,18 +33,24 @@ import { MangahubSettingsForm } from "./settings";
 import { BypassCookieJar } from "./bypassCookies";
 import {
   API_LIMIT_EXCEEDED_MESSAGE,
+  DEFAULT_SORT,
   DISCOVER_PAGE_SIZE,
   DISCOVER_SECTION_MODS,
+  GENRES_SECTION_ID,
+  LATEST_UPDATES_SECTION_ID,
   MH_DOMAIN,
   MHUB_ACCESS_COOKIE,
   MHUB_KEY_STATE_KEY,
   POPULAR_UPDATE_SECTION_ID,
+  SORTING_OPTIONS,
   type MangahubChapterData,
   type MangahubChaptersData,
   type MangahubGraphQLResponse,
+  type MangahubLatestData,
   type MangahubLatestPopularData,
   type MangahubMangaDetailsData,
   type MangahubSearchData,
+  type MangahubSearchMetadata,
 } from "./models";
 import {
   assertGraphQLData,
@@ -60,6 +66,7 @@ import {
   parseChapterPages,
   parseChapters,
   parseDiscoverItems,
+  parseLatestUpdates,
   parseMangaDetails,
   parseSearchResults,
   readSearchMetadata,
@@ -228,7 +235,18 @@ export class MangahubExtension implements ExtensionImpl<typeof MangahubConfig> {
         title: "Completed Manga",
         type: DiscoverSectionType.simpleCarousel,
       },
+      {
+        id: LATEST_UPDATES_SECTION_ID,
+        title: "Latest Updates",
+        type: DiscoverSectionType.chapterUpdates,
+      },
+      { id: GENRES_SECTION_ID, title: "Genres", type: DiscoverSectionType.genres },
     ];
+  }
+
+  /** The site's `search(mod:)` values, so 0.9 can offer a sort picker. */
+  async getSortingOptions(): Promise<SortingOption[]> {
+    return SORTING_OPTIONS;
   }
 
   async getDiscoverSectionItems(
@@ -252,6 +270,36 @@ export class MangahubExtension implements ExtensionImpl<typeof MangahubConfig> {
       const data = assertGraphQLData(response, `discover section "${section.id}"`);
       const items = parseDiscoverItems(data.latestPopular, "simpleCarouselItem");
       return { items, metadata: { completed: true } };
+    }
+
+    if (section.id === GENRES_SECTION_ID) {
+      const genres = await loadGenres();
+      return {
+        items: genres.map((genre) => ({
+          type: "genresCarouselItem" as const,
+          name: genre.title,
+          searchQuery: { title: "", metadata: { genres: [genre.id] } },
+        })),
+        metadata: { completed: true },
+      };
+    }
+
+    if (section.id === LATEST_UPDATES_SECTION_ID) {
+      const response = await requestGraphQL<MangahubLatestData>(
+        `query { latest(x: m01, limit: ${DISCOVER_PAGE_SIZE}, offset: ${offset}) { id title slug image latestChapter chapters { id number title date } } }`,
+      );
+      const data = assertGraphQLData(
+        response,
+        `discover section "${section.id}" (offset: ${offset})`,
+      );
+      const rows = data.latest ?? [];
+      return {
+        items: parseLatestUpdates(rows),
+        metadata:
+          rows.length >= DISCOVER_PAGE_SIZE
+            ? { offset: offset + rows.length }
+            : { completed: true },
+      };
     }
 
     const mod = DISCOVER_SECTION_MODS[section.id];
@@ -295,24 +343,38 @@ export class MangahubExtension implements ExtensionImpl<typeof MangahubConfig> {
     metadata?: Metadata,
     sortingOption?: SortingOption,
   ): Promise<PagedResults<SearchResultItem>> {
-    void sortingOption; // The Mangahub GraphQL search has no sort options.
-    const token = readSectionMetadata(metadata);
-    if (token.completed === true) {
-      return { items: [] };
-    }
-    const rawOffset = token.offset;
-    const offset =
-      typeof rawOffset === "number" && Number.isFinite(rawOffset) && rawOffset > 0
-        ? Math.floor(rawOffset)
-        : 0;
+    // The token written by the previous page carries the offset, sort and filters;
+    // the form values only matter on the first page.
+    const paging = readSearchMetadata(metadata);
+    if (paging.completed === true) return { items: [] };
 
+    const form = readSearchMetadata(query.metadata);
+    const genres = paging.genres ?? (form.genres ?? (paging.genre !== undefined ? [paging.genre] : form.genre !== undefined ? [form.genre] : []));
+    const offset = paging.offset ?? 0;
+    const sort = paging.sort ?? sortingOption?.id ?? DEFAULT_SORT;
     const title = query.title.trim();
-    const genre = readSearchMetadata(query.metadata).genre ?? "";
-    const escapedTitle = escapeGraphQLString(title);
-    const escapedGenre = escapeGraphQLString(genre);
+    const hideNSFW = paging.hideNSFW ?? form.hideNSFW === true;
+    const hideYaoi = paging.hideYaoi ?? form.hideYaoi === true;
+    const hideLicensed = paging.hideLicensed ?? form.hideLicensed === true;
+    // The API ORs the slugs together, and rejects an unknown one, so an empty
+    // selection is sent as "all".
+    const genreArg = genres.length > 0 ? genres.join(",") : "all";
+
+    const args = [
+      "x: m01",
+      `q: "${escapeGraphQLString(title)}"`,
+      `genre: "${escapeGraphQLString(genreArg)}"`,
+      `mod: ${sort}`,
+      ...(hideNSFW === true ? ["hideNSFW: true"] : []),
+      ...(hideYaoi === true ? ["hideYaoi: true"] : []),
+      ...(hideLicensed === true ? ["hideLicensed: true"] : []),
+      `limit: ${DISCOVER_PAGE_SIZE}`,
+      `offset: ${offset}`,
+      "count: true",
+    ].join(", ");
 
     const buildSearchQuery = (useAlternativeTitles: boolean): string => `query {
-      search(x: m01, alt: ${useAlternativeTitles ? "true" : "false"}, q: "${escapedTitle}", genre: "${escapedGenre}", offset: ${offset}) {
+      search(${args}, alt: ${useAlternativeTitles ? "true" : "false"}) {
         rows {
           id
           title
@@ -321,33 +383,57 @@ export class MangahubExtension implements ExtensionImpl<typeof MangahubConfig> {
           latestChapter
           genres
         }
+        count
       }
     }`;
 
-    // 0.8 ran the "no alternative titles" and "alternative titles" searches in
-    // parallel and merged the results.
-    const responses = await Promise.all([
-      requestGraphQL<MangahubSearchData>(buildSearchQuery(false)),
-      requestGraphQL<MangahubSearchData>(buildSearchQuery(true)),
-    ]);
+    // The 0.8 source ran the plain and the alternative-title search in parallel and
+    // merged them; that still finds titles the site stores under another name. With
+    // no title to match, the alternative-title pass would duplicate the first.
+    const responses = await Promise.all(
+      (title === "" ? [false] : [false, true]).map((alt) =>
+        requestGraphQL<MangahubSearchData>(buildSearchQuery(alt)),
+      ),
+    );
 
     const items: SearchResultItem[] = [];
     const seen = new Set<string>();
+    let returned = 0;
+    let total = 0;
     for (const response of responses) {
       const data = assertGraphQLData(
         response,
-        `search results (title: "${title}", genre: "${genre}", offset: ${offset})`,
+        `search results (title: "${title}", genres: "${genreArg}", offset: ${offset})`,
       );
-      for (const item of parseSearchResults(data.search?.rows)) {
+      const rows = data.search?.rows ?? [];
+      returned = Math.max(returned, rows.length);
+      const count = typeof data.search?.count === "number" ? data.search.count : 0;
+      total = Math.max(total, count);
+      for (const item of parseSearchResults(rows)) {
         if (seen.has(item.mangaId)) continue;
         seen.add(item.mangaId);
         items.push(item);
       }
     }
 
-    return items.length > 0
-      ? { items, metadata: { offset: offset + DISCOVER_PAGE_SIZE } }
-      : { items: [] };
+    const nextOffset = offset + returned;
+    // `count` is the exact number of matches; older responses without it fall back
+    // to the "full page means there may be more" rule.
+    const hasMore = returned > 0 && (total > 0 ? nextOffset < total : returned >= DISCOVER_PAGE_SIZE);
+
+    return {
+      items,
+      metadata: hasMore
+        ? {
+            offset: nextOffset,
+            sort,
+            ...(genres.length > 0 ? { genres } : {}),
+            ...(hideNSFW === true ? { hideNSFW: true } : {}),
+            ...(hideYaoi === true ? { hideYaoi: true } : {}),
+            ...(hideLicensed === true ? { hideLicensed: true } : {}),
+          }
+        : { completed: true },
+    };
   }
 
   // ---------------------------------------------------------------------------

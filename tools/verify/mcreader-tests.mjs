@@ -59,6 +59,21 @@ export async function verifyMcReader(bundlePath) {
     );
 
     ext.jar.clear();
+
+    // The site's "Safe Mode" is the second section of the settings form, on by default.
+    const toggle = form.getSections().flatMap((section) => section.items).find((item) => item.id === "safeMode");
+    assert(toggle, "no Safe Mode toggle in the settings form");
+    assertEqual(toggle.type, "toggleRow", "Safe Mode is a toggle row");
+    assertEqual(toggle.value, true, "Safe Mode defaults to on");
+    const setSafeMode = runtime.Application.SelectorRegistry.selector(toggle.onValueChange);
+    await setSafeMode(false);
+    assertEqual(runtime.Application.getState("McReader:safeMode"), false, "Safe Mode persisted");
+    const reopened = await ext.getSettingsForm();
+    const reopenedToggle = reopened.getSections().flatMap((section) => section.items).find((item) => item.id === "safeMode");
+    assertEqual(reopenedToggle.value, false, "reopened settings form shows Safe Mode off");
+    await setSafeMode(true);
+    assertEqual(runtime.Application.getState("McReader:safeMode"), true, "Safe Mode restored");
+
     return row.request.url;
   });
   const details = await checkAsync("McReader: getMangaDetails parses the page", async () => ext.getMangaDetails("solo-leveling"));
@@ -119,10 +134,11 @@ export async function verifyMcReader(bundlePath) {
   if (sections) {
     check("McReader: discover section ids/types", () => {
       const byId = Object.fromEntries(sections.map((section) => [section.id, section]));
-      assertEqual(sections.length, 3, "three sections");
-      assertEqual(byId.most_viewed.type, 2, "most_viewed is prominentCarousel");
-      assertEqual(byId.new.type, 1, "new is simpleCarousel");
-      assertEqual(byId.updated.type, 1, "updated is simpleCarousel");
+      assertEqual(sections.length, 4, "four sections");
+      assertEqual(byId.popular_all_time.type, 0, "popular_all_time is featured");
+      assertEqual(byId.top_rated.type, 2, "top_rated is prominentCarousel");
+      assertEqual(byId.latest_updates.type, 1, "latest_updates is simpleCarousel");
+      assertEqual(byId.genres.type, 4, "genres is a genre grid");
       return sections.map((section) => section.id);
     });
 
@@ -139,56 +155,69 @@ export async function verifyMcReader(bundlePath) {
     });
     check("McReader: discover uses the JSON grid for the first page", () => {
       assertEqual(fixture.state.jumboHits, 0, "jumbo requests after all section items");
-      assert(runtime.requests.some((req) => req.url.indexOf("/browse-comics/data/") !== -1 && req.url.indexOf("sort=latest") !== -1), "updated section requested sort=latest from the JSON endpoint");
-      assert(runtime.requests.some((req) => req.url.indexOf("sort=popular_all_time") !== -1), "most_viewed section requested sort=popular_all_time");
+      const urls = runtime.requests.map((req) => req.url);
+      assert(urls.some((url) => url.indexOf("/browse-comics/data/") !== -1 && url.indexOf("sort=latest") !== -1), "latest_updates requested sort=latest from the JSON endpoint");
+      assert(urls.some((url) => url.indexOf("sort=popular_all_time") !== -1), "popular_all_time requested sort=popular_all_time");
+      assert(urls.some((url) => url.indexOf("sort=rating") !== -1), "top_rated requested sort=rating");
       return true;
     });
     check("McReader: discover subtitles are consistent rating labels", () => {
-      for (const section of sections) {
-        const page = sectionItems[section.id];
-        assert(page && page.items.length === 2, "two items for " + section.id);
+      for (const id of ["popular_all_time", "top_rated", "latest_updates"]) {
+        const page = sectionItems[id];
+        assert(page && page.items.length === 2, "two items for " + id);
         for (const item of page.items) {
-          assert(typeof item.subtitle === "string" && /^\d(?:\.\d)?\/5$/.test(item.subtitle), section.id + " subtitle is a rating label, got " + JSON.stringify(item.subtitle));
+          assert(typeof item.subtitle === "string" && /^\d(?:\.\d)?\/5$/.test(item.subtitle), id + " subtitle is a rating label, got " + JSON.stringify(item.subtitle));
         }
       }
       return true;
     });
-    check("McReader: most_viewed items", () => {
-      const page = sectionItems.most_viewed;
-      assert(page && page.items.length === 2, "two most-viewed items");
-      assertEqual(page.items[0].type, "prominentCarouselItem", "item type");
+    check("McReader: popular_all_time items", () => {
+      const page = sectionItems.popular_all_time;
+      assert(page && page.items.length === 2, "two popular items");
+      assertEqual(page.items[0].type, "featuredCarouselItem", "item type");
       assertEqual(page.items[0].mangaId, "popular_all_time-1", "item mangaId");
-      assertEqual(page.items[0].subtitle, "4.6/5", "most-viewed subtitle carries the star rating");
+      assertEqual(page.items[0].subtitle, "4.6/5", "subtitle carries the star rating");
       return page.items.length;
     });
-    check("McReader: new items", () => {
-      const page = sectionItems.new;
-      assert(page && page.items.length === 2, "two new items");
-      assertEqual(page.items[0].type, "simpleCarouselItem", "item type");
-      assertEqual(page.items[0].mangaId, "recently_added-1", "item mangaId");
-      assertEqual(page.items[1].imageUrl, "https://www.mgeko.cc/covers/b2.jpg", "relative cover resolved");
+    check("McReader: top_rated items", () => {
+      const page = sectionItems.top_rated;
+      assert(page && page.items.length === 2, "two rated items");
+      assertEqual(page.items[0].type, "prominentCarouselItem", "item type");
+      assertEqual(page.items[0].mangaId, "rating-1", "item mangaId");
       return page.items.length;
     });
-    check("McReader: updated items and subtitle", () => {
-      const page = sectionItems.updated;
+    check("McReader: latest_updates items and subtitle", () => {
+      const page = sectionItems.latest_updates;
       assert(page && page.items.length === 2, "two updated items");
+      assertEqual(page.items[0].type, "simpleCarouselItem", "item type");
       assertEqual(page.items[0].mangaId, "latest-1", "sorted by latest");
       assertEqual(page.items[0].subtitle, "4.6/5", "updated subtitle is the same rating format as later pages");
       assert((page.items[0].subtitle ?? "").indexOf("ago") === -1, "updated subtitle no longer includes the home added-time text");
       return page.items.length;
     });
-    const moreOne = await checkAsync("McReader: discover pagination page 1", async () => ext.getDiscoverSectionItems(sections.find((section) => section.id === "most_viewed"), { page: 1 }));
+    check("McReader: genres section items", () => {
+      const page = sectionItems.genres;
+      assert(page && page.items.length === 4, "four genre items, got " + (page ? page.items.length : "none"));
+      assertEqual(page.items[0].type, "genresCarouselItem", "item type");
+      assertEqual(page.items[0].name, "Action", "genre name");
+      assertEqual(page.items[0].searchQuery.metadata.genres[0], "action", "genre slug");
+      assertEqual(page.items[1].name, "Sci Fi", "chip label kept as the display name");
+      assertEqual(page.items[1].searchQuery.metadata.genres[0], "sci_fi", "spaces in a chip slug become underscores");
+      assertEqual(page.items[2].name, "Fantasy", "legacy genre label parsed too");
+      return page.items.length;
+    });
+    const moreOne = await checkAsync("McReader: discover pagination page 1", async () => ext.getDiscoverSectionItems(sections.find((section) => section.id === "popular_all_time"), { page: 1 }));
     if (moreOne) {
       check("McReader: discover pagination next metadata", () => {
         assertEqual(moreOne.items.length, 2, "two browse items");
-        assertEqual(moreOne.items[0].type, "prominentCarouselItem", "view-more item type matches the section type");
+        assertEqual(moreOne.items[0].type, "featuredCarouselItem", "view-more item type matches the section type");
         assertIncludes(moreOne.items[0].subtitle ?? "", "4.6/5", "browse card subtitle carries the star rating");
         assert(moreOne.metadata && moreOne.metadata.page === 2, "next page metadata, got " + JSON.stringify(moreOne.metadata));
         assert(runtime.requests.some((req) => req.url.indexOf("/browse-comics/data/") !== -1 && req.url.indexOf("sort=popular_all_time") !== -1), "browse data endpoint called with the section sort");
         return moreOne.metadata;
       });
     }
-    const moreTwo = await checkAsync("McReader: discover pagination last page", async () => ext.getDiscoverSectionItems(sections.find((section) => section.id === "most_viewed"), { page: 2 }));
+    const moreTwo = await checkAsync("McReader: discover pagination last page", async () => ext.getDiscoverSectionItems(sections.find((section) => section.id === "popular_all_time"), { page: 2 }));
     if (moreTwo) {
       check("McReader: discover pagination ends", () => {
         assertEqual(moreTwo.items.length, 2, "two items on last page");
@@ -198,16 +227,18 @@ export async function verifyMcReader(bundlePath) {
     }
   }
 
-  const form = await checkAsync("McReader: getAdvancedSearchForm builds a genre filter", async () => ext.getAdvancedSearchForm({ title: "", metadata: { genre: "fantasy" } }));
+  const form = await checkAsync("McReader: getAdvancedSearchForm builds the site filters", async () => ext.getAdvancedSearchForm({ title: "", metadata: { genre: "fantasy" } }));
   if (form) {
     check("McReader: search form metadata round-trip", () => {
       const sections = form.getSections();
-      assert(Array.isArray(sections) && sections.length >= 1, "form sections");
+      assert(Array.isArray(sections) && sections.length === 3, "genres + status + type sections, got " + (sections ? sections.length : "none"));
       const serialized = JSON.stringify(sections);
       assertIncludes(serialized, "Fantasy", "genre options include Fantasy");
-      assertIncludes(serialized, "Any", "genre options include Any");
+      assertIncludes(serialized, "flow", "genres are a multi-select row");
+      assertIncludes(serialized, "Ongoing", "status options parsed from the page");
+      assertIncludes(serialized, "Manhwa", "type options parsed from the page");
       const metadata = form.getSearchQueryMetadata();
-      assertEqual(metadata.genre, "fantasy", "initial metadata genre");
+      assert(Array.isArray(metadata.genres) && metadata.genres.length === 1 && metadata.genres[0] === "fantasy", "initial genres metadata, got " + JSON.stringify(metadata));
       return metadata;
     });
   }
@@ -245,6 +276,42 @@ export async function verifyMcReader(bundlePath) {
       return genreSearch.items.length;
     });
   }
+
+  const sorting = await checkAsync("McReader: getSortingOptions", async () => ext.getSortingOptions());
+  if (sorting) {
+    check("McReader: sorting options mirror the site", () => {
+      assertEqual(sorting.length, 9, "nine sort values");
+      assertEqual(sorting[0].id, "rating", "default first option");
+      assertEqual(sorting[8].id, "za", "last option");
+      return sorting.map((option) => option.id);
+    });
+  }
+
+  await checkAsync("McReader: safe mode and filters reach the browse endpoint", async () => {
+    runtime.Application.setState(false, "McReader:safeMode");
+    const filtered = await ext.getSearchResults(
+      { title: "", metadata: { genres: ["action", "fantasy"], status: "ongoing", type: "manhwa" } },
+      undefined,
+      { id: "az", label: "Title (A-Z)" },
+    );
+    assert(filtered && filtered.items.length === 2, "two filtered results");
+    const url = runtime.requests.map((req) => req.url).filter((entry) => entry.indexOf("/browse-comics/data/") !== -1).pop();
+    assertIncludes(url, "include_genres=action%2Cfantasy", "multiple genres are comma-joined");
+    assertIncludes(url, "status=ongoing", "status filter forwarded");
+    assertIncludes(url, "type=manhwa", "type filter forwarded");
+    assertIncludes(url, "sort=az", "sorting option forwarded");
+    assertIncludes(url, "safe_mode=0", "safe mode off forwarded");
+    runtime.Application.setState(true, "McReader:safeMode");
+    return url;
+  });
+
+  await checkAsync("McReader: safe mode is on by default", async () => {
+    const page = await ext.getSearchResults({ title: "solo", metadata: {} }, undefined, undefined);
+    assert(page && page.items.length === 2, "title search still works");
+    const url = runtime.requests.map((req) => req.url).filter((entry) => entry.indexOf("/browse-comics/data/") !== -1).pop();
+    assertIncludes(url, "safe_mode=1", "safe mode on by default");
+    return url;
+  });
 
   await checkAsync("McReader: cloudflareBypassCompleted stores cookies", async () => {
     await ext.cloudflareBypassCompleted?.({ url: DOMAIN, method: "GET" }, [{ name: "cf_clearance", value: "clear123", domain: "mgeko.cc", path: "/", expires: new Date(Date.now() + 3600000) }], {});

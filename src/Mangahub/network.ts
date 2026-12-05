@@ -14,6 +14,7 @@ import {
   type Response,
 } from "@paperback/types";
 import {
+  API_LIMIT_EXCEEDED_MESSAGE,
   GENRES_CACHE_STATE_KEY,
   GENRES_CACHE_TTL_MS,
   MH_API_DOMAIN,
@@ -21,6 +22,7 @@ import {
   MHUB_ACCESS_COOKIE,
   MHUB_ACCESS_COOKIE_DOMAIN,
   MHUB_KEY_STATE_KEY,
+  MHUB_OWN_TOKEN_STATE_KEY,
   type MangahubCryptoResponse,
   type MangahubGenre,
   type MangahubGenreCache,
@@ -43,6 +45,49 @@ export function getMhubAccess(cookieStorage: CookieStorageInterceptor): string {
     return match && match[1] ? match[1] : stored;
   }
   return "";
+}
+
+let mintedTokenCount = 0;
+
+function mintAccessToken(): string {
+  mintedTokenCount += 1;
+  const seed = `mangahub-${Date.now()}-${mintedTokenCount}-${Math.random()}`;
+  try {
+    // Same helper the reference implementation uses (kitty-extensions-0.9). Older
+    // app builds without it still get a unique token from the seed itself.
+    return Application.crypto_md5Hash(seed);
+  } catch {
+    return seed;
+  }
+}
+
+/**
+ * A token this extension minted while the site had not issued one.
+ *
+ * The API compares the `x-mhub-access` header against the `mhub_access` cookie and
+ * answers a mismatch with 409 session_changed, so a minted token must be sent as
+ * both; the interceptor does that.
+ */
+function ownAccessToken(): string {
+  const stored = Application.getState(MHUB_OWN_TOKEN_STATE_KEY);
+  if (typeof stored === "string" && stored !== "") return stored;
+  const minted = mintAccessToken();
+  Application.setState(minted, MHUB_OWN_TOKEN_STATE_KEY);
+  return minted;
+}
+
+/** Drop the self-minted token: the next request mints another one. */
+export function rotateMintedToken(): void {
+  Application.setState("", MHUB_OWN_TOKEN_STATE_KEY);
+}
+
+/**
+ * Token to send: whatever the site issued wins; a self-minted one is used only
+ * until the app has seen the site's cookie.
+ */
+export function currentAccessToken(cookieStorage: CookieStorageInterceptor): string {
+  const issued = getMhubAccess(cookieStorage);
+  return issued !== "" ? issued : ownAccessToken();
 }
 
 /** Any HTML/JSON request that comes back 403/503 is a Cloudflare block. */
@@ -91,11 +136,7 @@ export function assertGraphQLData<TData>(
   return response.data;
 }
 
-/**
- * POST a GraphQL query to https://mangahub.io/graphql.
- * 0.9 Request.body takes the JSON string (0.8 passed { query } as data).
- */
-export async function requestGraphQL<TData>(
+async function postGraphQL<TData>(
   query: string,
   extraHeaders?: Record<string, string>,
 ): Promise<MangahubGraphQLResponse<TData>> {
@@ -115,6 +156,35 @@ export async function requestGraphQL<TData>(
   return parseJSON<MangahubGraphQLResponse<TData>>(text, `GraphQL response from ${MH_API_DOMAIN}`);
 }
 
+function isRateLimited(response: MangahubGraphQLResponse<unknown>): boolean {
+  for (const error of response.errors ?? []) {
+    if (typeof error?.message !== "string") continue;
+    if (/rate limit|too many requests/i.test(error.message)) return true;
+  }
+  return false;
+}
+
+/**
+ * POST a GraphQL query to https://mangahub.io/graphql.
+ *
+ * The API counts what each access token has done and retires a token that hits the
+ * rate limit. A self-minted token is simply replaced and the query retried once; a
+ * token the site issued is left alone (the user can refresh it with a bypass).
+ * 0.9 Request.body takes the JSON string (0.8 passed { query } as data).
+ */
+export async function requestGraphQL<TData>(
+  query: string,
+  extraHeaders?: Record<string, string>,
+): Promise<MangahubGraphQLResponse<TData>> {
+  const first = await postGraphQL<TData>(query, extraHeaders);
+  if (!isRateLimited(first)) return first;
+
+  rotateMintedToken();
+  const second = await postGraphQL<TData>(query, extraHeaders);
+  if (isRateLimited(second)) throw new Error(API_LIMIT_EXCEEDED_MESSAGE);
+  return second;
+}
+
 /** 0.8 escape-free string interpolation is replaced with proper GraphQL escaping. */
 export function escapeGraphQLString(value: string): string {
   return value
@@ -123,6 +193,13 @@ export function escapeGraphQLString(value: string): string {
     .replace(/\n/g, "\\n")
     .replace(/\r/g, "\\r")
     .replace(/\t/g, "\\t");
+}
+
+function hasHeader(headers: Record<string, string>, name: string): boolean {
+  const wanted = name.toLowerCase();
+  return Object.keys(headers).some(
+    (key) => key.toLowerCase() === wanted && (headers[key] ?? "").trim() !== "",
+  );
 }
 
 function headerValue(headers: Record<string, string>, name: string): string {
@@ -297,15 +374,22 @@ export class MangahubInterceptor extends PaperbackInterceptor {
     }
     headers["User-Agent"] = await Application.getDefaultUserAgent();
     headers["Origin"] = MH_DOMAIN;
-    const mhubAccess = getMhubAccess(this.cookieStorage);
-    if (mhubAccess) {
-      headers["x-mhub-access"] = mhubAccess;
-    }
     // The bypass jar survives the cookie store dropping its copy; merge it back in.
     this.jar.attach(request);
-    const jarredAccess = this.jar.values()[MHUB_ACCESS_COOKIE];
-    if (jarredAccess !== undefined && headers["x-mhub-access"] === undefined) {
-      headers["x-mhub-access"] = jarredAccess;
+
+    // The API needs the token in the header AND as the mhub_access cookie; a
+    // self-minted one keeps working until the site issues its own.
+    let mhubAccess = getMhubAccess(this.cookieStorage);
+    if (mhubAccess === "") mhubAccess = this.jar.values()[MHUB_ACCESS_COOKIE] ?? "";
+    if (mhubAccess === "") mhubAccess = ownAccessToken();
+    if (mhubAccess !== "" && !hasHeader(headers, "x-mhub-access")) {
+      headers["x-mhub-access"] = mhubAccess;
+    }
+    if (mhubAccess !== "" && request.url.startsWith(`${MH_DOMAIN}/`)) {
+      const existingCookie = headers["Cookie"] ?? headers["cookie"] ?? "";
+      if (!/(?:^|;\s*)mhub_access=/.test(existingCookie)) {
+        request.cookies = { ...(request.cookies ?? {}), [MHUB_ACCESS_COOKIE]: mhubAccess };
+      }
     }
     request.headers = headers;
     // NOTE: 0.8 mutated the request in place and returned it; keeping that

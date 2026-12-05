@@ -25,6 +25,7 @@ import {
   MH_DOMAIN,
   MH_PLACEHOLDER_IMAGE,
   type MangahubChapterNode,
+  type MangahubLatestRow,
   type MangahubMangaDetails,
   type MangahubMangaRow,
   type MangahubSearchMetadata,
@@ -96,8 +97,37 @@ export function readSectionMetadata(metadata: Metadata | undefined): MangahubSec
 
 export function readSearchMetadata(metadata: Metadata | undefined): MangahubSearchMetadata {
   if (!isRecord(metadata)) return {};
+  const token: MangahubSearchMetadata = {};
+
+  // Metadata written by older builds of this source carries a single `genre`.
   const genre = metadata["genre"];
-  return typeof genre === "string" ? { genre } : {};
+  if (typeof genre === "string" && genre.trim() !== "") token.genre = genre.trim();
+
+  const genres = metadata["genres"];
+  if (Array.isArray(genres)) {
+    const values: string[] = [];
+    for (const value of genres) {
+      if (typeof value !== "string") continue;
+      const id = value.trim();
+      if (id === "" || values.includes(id)) continue;
+      values.push(id);
+    }
+    if (values.length > 0) token.genres = values;
+  }
+
+  if (metadata["hideNSFW"] === true) token.hideNSFW = true;
+  if (metadata["hideYaoi"] === true) token.hideYaoi = true;
+  if (metadata["hideLicensed"] === true) token.hideLicensed = true;
+
+  const sort = metadata["sort"];
+  if (typeof sort === "string" && sort.trim() !== "") token.sort = sort.trim();
+
+  const offset = metadata["offset"];
+  if (typeof offset === "number" && Number.isFinite(offset) && offset > 0) token.offset = Math.floor(offset);
+
+  if (metadata["completed"] === true) token.completed = true;
+
+  return token;
 }
 
 /**
@@ -249,6 +279,52 @@ export function parseDiscoverItems(
     if (id) seenIds.add(id);
     items.push(item);
   }
+  return items;
+}
+
+/**
+ * `latest` rows -> chapterUpdates rail items.
+ *
+ * Each title contributes its newest chapter (the API returns the full chapter
+ * list with the row); a row without chapter numbers is skipped rather than
+ * rendering a card that cannot open a chapter.
+ */
+export function parseLatestUpdates(rows: MangahubLatestRow[] | null | undefined): DiscoverSectionItem[] {
+  const items: DiscoverSectionItem[] = [];
+  const seen = new Set<string>();
+
+  for (const row of rows ?? []) {
+    const slug = typeof row.slug === "string" ? row.slug.trim() : "";
+    const title = typeof row.title === "string" ? row.title.trim() : "";
+    if (slug === "" || title === "" || seen.has(slug)) continue;
+
+    let chapterNumber: number | undefined;
+    let publishDate: Date | undefined;
+    for (const chapter of row.chapters ?? []) {
+      const raw = typeof chapter.number === "number" ? chapter.number : Number(chapter.number);
+      if (!Number.isFinite(raw)) continue;
+      if (chapterNumber !== undefined && raw <= chapterNumber) continue;
+      chapterNumber = raw;
+      publishDate = parsePublishDate(chapter.date);
+    }
+    if (chapterNumber === undefined) {
+      const rawLatest = typeof row.latestChapter === "number" ? row.latestChapter : Number(row.latestChapter);
+      if (Number.isFinite(rawLatest)) chapterNumber = rawLatest;
+    }
+    if (chapterNumber === undefined) continue;
+
+    seen.add(slug);
+    items.push({
+      type: "chapterUpdatesCarouselItem",
+      mangaId: slug,
+      chapterId: String(chapterNumber),
+      imageUrl: resolveThumbUrl(row.image),
+      title: decodeHTMLEntities(title),
+      subtitle: `Chapter ${chapterNumber}`,
+      ...(publishDate !== undefined ? { publishDate } : {}),
+    });
+  }
+
   return items;
 }
 

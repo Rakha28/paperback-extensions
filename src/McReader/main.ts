@@ -23,25 +23,49 @@ import { McReaderSearchForm } from "./forms";
 import { McReaderSettingsForm } from "./settings";
 import { BypassCookieJar } from "./bypassCookies";
 import {
+    DEFAULT_SORT,
     DISCOVER_SORTS,
     DOMAIN,
-    GENRES_STATE_KEY,
+    FILTER_OPTIONS_STATE_KEY,
     GENRES_STATE_TTL_MS,
+    SAFE_MODE_STATE_KEY,
+    SORTING_OPTIONS,
     completedMetadata,
     isPlainRecord,
     pageMetadata,
     readPagingMetadata,
     readSearchMetadata,
-    type McReaderGenre,
+    type McReaderFilterOption,
+    type McReaderFilterOptions,
 } from "./models";
 import { McReaderInterceptor, requestBrowseData, requestHtml } from "./network";
 import {
     parseBrowseData,
     parseChapterDetails,
     parseChapters,
-    parseGenres,
+    parseFilterOptions,
     parseMangaDetails,
 } from "./parsers";
+
+/** Safe Mode is on unless the user turned it off (the site hides NSFW by default). */
+function safeModeEnabled(): boolean {
+    return Application.getState(SAFE_MODE_STATE_KEY) !== false;
+}
+
+/** Narrow a cached option list from application state. */
+function readOptionArray(value: unknown): McReaderFilterOption[] {
+    if (!Array.isArray(value)) return [];
+    const options: McReaderFilterOption[] = [];
+    for (const entry of value) {
+        if (!isPlainRecord(entry)) continue;
+        const id = entry["id"];
+        const title = entry["title"];
+        if (typeof id === "string" && typeof title === "string" && id !== "") {
+            options.push({ id, title });
+        }
+    }
+    return options;
+}
 
 export class McReaderExtension implements ExtensionImpl<typeof McReaderConfig> {
     private readonly rateLimiter = new BasicRateLimiter("main", {
@@ -77,9 +101,10 @@ export class McReaderExtension implements ExtensionImpl<typeof McReaderConfig> {
     async getDiscoverSections(): Promise<DiscoverSection[]> {
         // NOTE: 0.9 asks for each section separately, so listing sections performs no I/O.
         return [
-            { id: "most_viewed", title: "Most Viewed", type: DiscoverSectionType.prominentCarousel },
-            { id: "new", title: "New", type: DiscoverSectionType.simpleCarousel },
-            { id: "updated", title: "Latest Updated", type: DiscoverSectionType.simpleCarousel },
+            { id: "popular_all_time", title: "Popular All Time", type: DiscoverSectionType.featured },
+            { id: "top_rated", title: "Top Rated", type: DiscoverSectionType.prominentCarousel },
+            { id: "latest_updates", title: "Latest Updates", type: DiscoverSectionType.simpleCarousel },
+            { id: "genres", title: "Genres", type: DiscoverSectionType.genres },
         ];
     }
 
@@ -87,6 +112,16 @@ export class McReaderExtension implements ExtensionImpl<typeof McReaderConfig> {
         section: DiscoverSection,
         metadata?: Metadata,
     ): Promise<PagedResults<DiscoverSectionItem>> {
+        if (section.id === "genres") {
+            const options = await this.getFilterOptions();
+            const items: DiscoverSectionItem[] = options.genres.map((genre) => ({
+                type: "genresCarouselItem",
+                name: genre.title,
+                searchQuery: { title: "", metadata: { genres: [genre.id] } },
+            }));
+            return { items, metadata: completedMetadata() };
+        }
+
         const sort = DISCOVER_SORTS[section.id];
         if (sort === undefined) {
             return { items: [] };
@@ -102,9 +137,15 @@ export class McReaderExtension implements ExtensionImpl<typeof McReaderConfig> {
         // browse page's first cards). Every page, including the first, comes from the same endpoint
         // so each card shows the site rating and the pages never overlap.
         const page = paging.page ?? 1;
-        const browse = parseBrowseData(await requestBrowseData({ sort, page }));
-        const itemType: "prominentCarouselItem" | "simpleCarouselItem" =
-            section.id === "most_viewed" ? "prominentCarouselItem" : "simpleCarouselItem";
+        const browse = parseBrowseData(
+            await requestBrowseData({ sort, page, safe_mode: safeModeEnabled() ? 1 : 0 }),
+        );
+        const itemType =
+            section.id === "popular_all_time"
+                ? "featuredCarouselItem"
+                : section.id === "top_rated"
+                  ? "prominentCarouselItem"
+                  : "simpleCarouselItem";
         const items: DiscoverSectionItem[] = browse.items.map((item) => {
             const base = {
                 mangaId: item.mangaId,
@@ -112,9 +153,9 @@ export class McReaderExtension implements ExtensionImpl<typeof McReaderConfig> {
                 imageUrl: item.imageUrl,
                 ...(item.subtitle !== undefined && item.subtitle !== "" ? { subtitle: item.subtitle } : {}),
             };
-            return itemType === "prominentCarouselItem"
-                ? { type: "prominentCarouselItem", ...base }
-                : { type: "simpleCarouselItem", ...base };
+            if (itemType === "featuredCarouselItem") return { type: "featuredCarouselItem", ...base };
+            if (itemType === "prominentCarouselItem") return { type: "prominentCarouselItem", ...base };
+            return { type: "simpleCarouselItem", ...base };
         });
         if (page >= browse.numPages) {
             return { items, metadata: completedMetadata() };
@@ -127,22 +168,28 @@ export class McReaderExtension implements ExtensionImpl<typeof McReaderConfig> {
         metadata?: Metadata,
         sortingOption?: SortingOption,
     ): Promise<PagedResults<SearchResultItem>> {
-        void sortingOption;
-
         const paging = readPagingMetadata(metadata);
         if (paging.completed) return { items: [] };
         const page = paging.page ?? 1;
         const title = query.title.trim();
-        const genre = readSearchMetadata(query.metadata).genre ?? "";
-        if (title === "" && genre === "") return { items: [] };
+        const filters = readSearchMetadata(query.metadata);
+        const genres = filters.genres ?? (filters.genre !== undefined ? [filters.genre] : []);
+        if (title === "" && genres.length === 0 && filters.status === undefined && filters.type === undefined) {
+            return { items: [] };
+        }
 
         // NOTE: the site's /search/ page has no pagination markup at all and ignores &page, so
         // title searches used to stop after one page. The JSON browse endpoint pages every query.
+        const sort = sortingOption?.id ?? DEFAULT_SORT;
         const browse = parseBrowseData(
             await requestBrowseData({
                 page,
+                sort,
+                safe_mode: safeModeEnabled() ? 1 : 0,
                 ...(title !== "" ? { q: title } : {}),
-                ...(genre !== "" ? { include_genres: genre } : {}),
+                ...(genres.length > 0 ? { include_genres: genres.join(",") } : {}),
+                ...(filters.status !== undefined ? { status: filters.status } : {}),
+                ...(filters.type !== undefined ? { type: filters.type } : {}),
             }),
         );
         if (browse.items.length === 0 || page >= browse.numPages) return { items: browse.items };
@@ -150,8 +197,13 @@ export class McReaderExtension implements ExtensionImpl<typeof McReaderConfig> {
     }
 
     async getAdvancedSearchForm(query: SearchQuery<Metadata>): Promise<McReaderSearchForm> {
-        const genres = await this.getGenres();
-        return new McReaderSearchForm(genres, query);
+        const options = await this.getFilterOptions();
+        return new McReaderSearchForm(options, query);
+    }
+
+    /** 0.9 sorting options, mirroring the site's own browse sort values. */
+    async getSortingOptions(): Promise<SortingOption[]> {
+        return SORTING_OPTIONS;
     }
 
     /** 0.9 entry point: Settings > Extensions > McReader > "Open McReader to pass the check". */
@@ -163,6 +215,10 @@ export class McReaderExtension implements ExtensionImpl<typeof McReaderConfig> {
             webViewHeaders: () => ({ referer: `${DOMAIN}/`, "user-agent": userAgent }),
             webViewCookies: () => this.jar.values(),
             storeCookies: (cookies) => this.storeBypassCookies(cookies),
+            safeMode: () => safeModeEnabled(),
+            setSafeMode: (value) => {
+                Application.setState(value, SAFE_MODE_STATE_KEY);
+            },
         });
     }
 
@@ -190,47 +246,41 @@ export class McReaderExtension implements ExtensionImpl<typeof McReaderConfig> {
         }
     }
 
-    /** Genre list for the advanced search form, cached in application state for a day. */
-    private async getGenres(): Promise<McReaderGenre[]> {
-        const cached = this.readGenresFromState();
+    /** Filter options (genres / status / type) for the search form and genres grid, cached for a day. */
+    private async getFilterOptions(): Promise<McReaderFilterOptions> {
+        const cached = this.readFilterOptionsFromState();
         if (cached !== undefined) return cached;
 
         try {
             const $ = await requestHtml(`${DOMAIN}/browse-comics`);
-            const genres = parseGenres($);
-            if (genres.length > 0) {
-                Application.setState({ genres, savedAt: Date.now() }, GENRES_STATE_KEY);
+            const options = parseFilterOptions($);
+            if (options.genres.length > 0) {
+                Application.setState({ ...options, savedAt: Date.now() }, FILTER_OPTIONS_STATE_KEY);
             }
-            return genres;
+            return options;
         } catch (error) {
             // A cloudflare challenge must reach the app so it can offer the bypass web view.
             if (error instanceof CloudflareError) throw error;
             // NOTE: 0.8 failed the whole search when the tag page was unavailable; the 0.9 form
-            // still works without genre options (title search / "Any"), so degrade gracefully.
-            return [];
+            // still works without filter options (title search), so degrade gracefully.
+            return { genres: [], statuses: [], types: [] };
         }
     }
 
-    private readGenresFromState(): McReaderGenre[] | undefined {
-        const state = Application.getState(GENRES_STATE_KEY);
+    private readFilterOptionsFromState(): McReaderFilterOptions | undefined {
+        const state = Application.getState(FILTER_OPTIONS_STATE_KEY);
         if (!isPlainRecord(state)) return undefined;
 
         const savedAt = state["savedAt"];
-        const cachedGenres = state["genres"];
         if (typeof savedAt !== "number" || Date.now() - savedAt > GENRES_STATE_TTL_MS) return undefined;
-        if (!Array.isArray(cachedGenres)) return undefined;
 
-        const entries: unknown[] = cachedGenres;
-        const genres: McReaderGenre[] = [];
-        for (const entry of entries) {
-            if (!isPlainRecord(entry)) continue;
-            const id = entry["id"];
-            const title = entry["title"];
-            if (typeof id === "string" && typeof title === "string" && id !== "") {
-                genres.push({ id, title });
-            }
-        }
-        return genres.length > 0 ? genres : undefined;
+        const genres = readOptionArray(state["genres"]);
+        if (genres.length === 0) return undefined;
+        return {
+            genres,
+            statuses: readOptionArray(state["statuses"]),
+            types: readOptionArray(state["types"]),
+        };
     }
 }
 

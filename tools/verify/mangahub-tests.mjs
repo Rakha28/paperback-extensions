@@ -61,6 +61,19 @@ export async function verifyMangahub(bundlePath) {
     ext.jar.clear();
     return row.request.url;
   });
+  await checkAsync("Mangahub: mints an access token until the site issues one", async () => {
+    const before = runtime.requests.filter((request) => request.url.endsWith("/graphql")).length;
+    await ext.getMangaDetails("solo-leveling");
+    const requests = runtime.requests.filter((request) => request.url.endsWith("/graphql")).slice(before);
+    const minted = requests.find((request) => {
+      const header = String(headerValue(request.headers, "x-mhub-access") ?? "");
+      const cookie = String(headerValue(request.headers, "Cookie") ?? "");
+      return header.length > 0 && cookie.indexOf("mhub_access=" + header) !== -1;
+    });
+    assert(minted, "no GraphQL request carried a self-minted token in x-mhub-access and the mhub_access cookie");
+    return String(headerValue(minted.headers, "x-mhub-access")).length;
+  });
+
   const details = await checkAsync("Mangahub: getMangaDetails returns a SourceManga", async () => {
     const value = await ext.getMangaDetails("solo-leveling");
     assert(value && value.mangaInfo, "missing mangaInfo");
@@ -158,12 +171,14 @@ export async function verifyMangahub(bundlePath) {
   if (sections) {
     check("Mangahub: discover section ids/types", () => {
       const byId = Object.fromEntries(sections.map((section) => [section.id, section]));
-      assertEqual(sections.length, 5, "five sections");
+      assertEqual(sections.length, 7, "seven sections");
       assertEqual(byId.popular_manga.type, 2, "popular_manga is prominentCarousel");
       assertEqual(byId.popular_update.type, 1, "popular_update is simpleCarousel");
       assertEqual(byId.latest_update.type, 1, "latest_update is simpleCarousel");
       assertEqual(byId.new_manga.type, 1, "new_manga is simpleCarousel");
       assertEqual(byId.completed_manga.type, 1, "completed_manga is simpleCarousel");
+      assertEqual(byId.latest_updates.type, 3, "latest_updates is chapterUpdates");
+      assertEqual(byId.genres.type, 4, "genres is the genres grid");
       return sections.map((section) => section.id);
     });
 
@@ -204,18 +219,58 @@ export async function verifyMangahub(bundlePath) {
       assertEqual(result.items.length, 2, "two popular-update items");
       assertEqual(result.items[0].mangaId, "popular-update-1", "first popular-update mangaId");
     });
+
+    const latest = await checkAsync("Mangahub: latest_updates section returns chapter updates", async () => {
+      if (!sections) return undefined;
+      return ext.getDiscoverSectionItems(sections.find((section) => section.id === "latest_updates"), undefined);
+    });
+    if (latest) {
+      check("Mangahub: latest_updates items", () => {
+        assertEqual(latest.items.length, 2, "two chapter updates");
+        assertEqual(latest.items[0].type, "chapterUpdatesCarouselItem", "item type");
+        assertEqual(latest.items[0].mangaId, "update-one", "mangaId is the slug");
+        assertEqual(latest.items[0].chapterId, "7", "newest chapter id");
+        assertEqual(latest.items[0].subtitle, "Chapter 7", "subtitle names the chapter");
+        assertEqual(latest.items[0].imageUrl, "https://thumb.mghcdn.com/mh/update-one.jpg", "image");
+        assertEqual(latest.items[1].chapterId, "3", "falls back to latestChapter");
+        assert(latest.metadata && latest.metadata.completed === true, "short page ends pagination");
+        return latest.items.map((item) => item.chapterId);
+      });
+    }
+
+    await checkAsync("Mangahub: genres section returns genre search shortcuts", async () => {
+      if (!sections) return;
+      const result = await ext.getDiscoverSectionItems(sections.find((section) => section.id === "genres"), undefined);
+      assertEqual(result.items.length, 3, "three genres");
+      assertEqual(result.items[0].type, "genresCarouselItem", "item type");
+      assertEqual(result.items[0].name, "Action", "genre name");
+      assertEqual(JSON.stringify(result.items[0].searchQuery.metadata.genres), JSON.stringify(["action"]), "genre search metadata");
+    });
   }
 
-  const form = await checkAsync("Mangahub: getAdvancedSearchForm builds a genre filter", async () => ext.getAdvancedSearchForm({ title: "", metadata: { genre: "action" } }));
+  const sortingOptions = await checkAsync("Mangahub: getSortingOptions exposes the site mods", async () => ext.getSortingOptions());
+  if (sortingOptions) {
+    check("Mangahub: sorting option ids", () => {
+      assertEqual(
+        sortingOptions.map((option) => option.id).join(","),
+        "POPULAR,LATEST,NEW,COMPLETED,ALPHABET",
+        "sorting option ids",
+      );
+      return sortingOptions.length;
+    });
+  }
+
+  const form = await checkAsync("Mangahub: getAdvancedSearchForm builds the filter form", async () => ext.getAdvancedSearchForm({ title: "", metadata: { genres: ["action"] } }));
   if (form) {
     check("Mangahub: search form metadata round-trip", () => {
       const sections = form.getSections();
-      assert(Array.isArray(sections) && sections.length >= 1, "form sections");
+      assert(Array.isArray(sections) && sections.length >= 2, "form sections");
       const serialized = JSON.stringify(sections);
       assertIncludes(serialized, "Action", "genre options include Action");
-      assertIncludes(serialized, "Any", "genre options include Any");
+      assertIncludes(serialized, '"flow"', "genres are a multi-select flow row");
+      assertIncludes(serialized, "Hide NSFW", "exclude toggles are present");
       const metadata = form.getSearchQueryMetadata();
-      assertEqual(metadata.genre, "action", "initial metadata genre");
+      assertEqual(JSON.stringify(metadata.genres), JSON.stringify(["action"]), "initial metadata genres");
       return metadata;
     });
   }
@@ -250,6 +305,21 @@ export async function verifyMangahub(bundlePath) {
       });
     }
   }
+
+  await checkAsync("Mangahub: search sends multi-genre, sort and hide filters", async () => {
+    await ext.getSearchResults(
+      { title: "solo", metadata: { genres: ["action", "fantasy"], hideNSFW: true } },
+      undefined,
+      { id: "NEW", label: "Newest" },
+    );
+    const requests = runtime.requests.filter((request) => request.url.endsWith("/graphql")).slice(-2);
+    const bodies = requests.map((request) => String(request.body ?? ""));
+    assert(bodies.length === 2, "two alt-title queries, got " + bodies.length);
+    assert(bodies.some((body) => body.indexOf("action,fantasy") !== -1), "genres are comma-joined: " + bodies[0]);
+    assert(bodies.every((body) => body.indexOf("mod: NEW") !== -1), "the sorting option id becomes mod");
+    assert(bodies.every((body) => body.indexOf("hideNSFW: true") !== -1), "hideNSFW forwarded");
+    assert(bodies.every((body) => body.indexOf("count: true") !== -1), "the total count is requested");
+  });
 
   await checkAsync("Mangahub: cloudflareBypassCompleted stores cookies", async () => {
     await ext.cloudflareBypassCompleted?.({ url: DOMAIN, method: "GET" }, [{ name: "cf_clearance", value: "clear123", domain: "mangahub.io", path: "/", expires: new Date(Date.now() + 3600000) }], {});

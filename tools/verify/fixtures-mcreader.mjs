@@ -50,11 +50,14 @@ export const jumboPage = `<!DOCTYPE html><html><body>
 </ul>
 </body></html>`;
 
-/** Genre chips still come from the legacy /browse-comics HTML page. */
+/** Filter markup of the /browse-comics page: genre chips, status/type selects, legacy labels. */
 export const genresPage = `<!DOCTYPE html><html><body>
-<div class="genre-select-i"><label for="action">Action</label></div>
+<button class="chip" data-group="include_genres" data-value="Action">Action</button>
+<button class="chip" data-group="include_genres" data-value="Sci Fi">Sci Fi</button>
 <div class="genre-select-i"><label for="fantasy">Fantasy</label></div>
 <div class="genre-select-i"><label for="romance">Romance</label></div>
+<select id="bf-status"><option value="">Any Status</option><option value="ongoing">Ongoing</option><option value="completed">Completed</option></select>
+<select id="bf-type"><option value="">Any Type</option><option value="manga">Manga</option><option value="manhwa">Manhwa</option></select>
 </body></html>`;
 
 /** One card of the redesigned browse grid (the JSON endpoint returns this markup). */
@@ -81,7 +84,7 @@ export const browseData = (cards, page, numPages) =>
   });
 
 export function createMcReaderHandlers() {
-  const state = { jumboHits: 0, browseHits: 0, searchHits: 0, genreHits: 0, genresHits: 0 };
+  const state = { jumboHits: 0, browseHits: 0, searchHits: 0, genreHits: 0, genresHits: 0, browseQueries: [] };
   const urlOf = (req) => new URL(req.url);
 
   return {
@@ -116,6 +119,15 @@ export function createMcReaderHandlers() {
           const query = (url.searchParams.get("q") ?? "").trim();
           const genre = (url.searchParams.get("include_genres") ?? "").trim();
           const sort = (url.searchParams.get("sort") ?? "latest").trim();
+          state.browseQueries.push({
+            page,
+            q: query,
+            genre,
+            sort,
+            status: (url.searchParams.get("status") ?? "").trim(),
+            type: (url.searchParams.get("type") ?? "").trim(),
+            safe_mode: url.searchParams.get("safe_mode"),
+          });
           const numPages = 2;
           if (query !== "") {
             state.searchHits += 1;

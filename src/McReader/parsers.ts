@@ -9,7 +9,12 @@ import type {
     Tag,
 } from "@paperback/types";
 import type { CheerioAPI } from "cheerio";
-import { DOMAIN, type McReaderBrowseData, type McReaderGenre } from "./models";
+import {
+    DOMAIN,
+    type McReaderBrowseData,
+    type McReaderFilterOption,
+    type McReaderFilterOptions,
+} from "./models";
 import { loadHtml } from "./network";
 
 /** HTML-entity decode through the runtime (replaces 0.8's bundled html-entities `decode`). */
@@ -328,23 +333,55 @@ export function parseBrowseData(data: McReaderBrowseData): McReaderBrowsePage {
     return { items: parseComicCards($), page, numPages };
 }
 
-/**
- * Genre options for the advanced search form.
- *
- * NOTE: 0.8 used the label's `for` attribute for both id and display label. The 0.9 form shows the
- * human readable label, so the visible text is used as the title and the `for` value stays the id.
- */
-export function parseGenres($: CheerioAPI): McReaderGenre[] {
-    const genres: McReaderGenre[] = [];
+/** Read one `select option` list (the site's status / type filters). */
+function parseOptionList($: CheerioAPI, selector: string): McReaderFilterOption[] {
+    const options: McReaderFilterOption[] = [];
     const seen = new Set<string>();
-    for (const element of $(".genre-select-i > label").toArray()) {
-        const label = $(element);
-        const id = label.attr("for") ?? "";
-        if (!id || seen.has(id)) continue;
+    for (const element of $(selector).toArray()) {
+        const node = $(element);
+        const id = (node.attr("value") ?? "").trim();
+        const title = node.text().trim();
+        if (id === "" || seen.has(id)) continue;
         seen.add(id);
-        genres.push({ id, title: label.text().trim() || id });
+        options.push({ id, title: title === "" ? id : title });
     }
-    return genres;
+    return options;
+}
+
+/**
+ * Filter options for the advanced search form.
+ *
+ * NOTE: the live browse page renders genres as `button.chip[data-group='include_genres']` with the
+ * slug in `data-value` (spaces replaced by underscores); the older `.genre-select-i > label` markup
+ * (0.8) is still parsed as a fallback. Status and type come from the two `select`s, so the form
+ * shows whatever the site currently accepts.
+ */
+export function parseFilterOptions($: CheerioAPI): McReaderFilterOptions {
+    const genres: McReaderFilterOption[] = [];
+    const seen = new Set<string>();
+
+    const pushGenre = (rawValue: string, rawTitle: string) => {
+        const value = rawValue.trim();
+        const id = value.replaceAll(" ", "_").toLowerCase();
+        if (id === "" || seen.has(id)) return;
+        seen.add(id);
+        genres.push({ id, title: rawTitle.trim() || value });
+    };
+
+    for (const element of $("button.chip[data-group='include_genres']").toArray()) {
+        const node = $(element);
+        pushGenre(node.attr("data-value") ?? "", node.text());
+    }
+    for (const element of $(".genre-select-i > label").toArray()) {
+        const node = $(element);
+        pushGenre(node.attr("for") ?? "", node.text());
+    }
+
+    return {
+        genres,
+        statuses: parseOptionList($, "select#bf-status option"),
+        types: parseOptionList($, "select#bf-type option"),
+    };
 }
 
 

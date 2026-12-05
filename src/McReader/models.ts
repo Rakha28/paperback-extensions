@@ -1,4 +1,4 @@
-import type { Metadata } from "@paperback/types";
+import type { Metadata, SortingOption } from "@paperback/types";
 
 /**
  * Site domain used for every request (the 0.8 `MCR_DOMAIN` constant).
@@ -8,31 +8,43 @@ import type { Metadata } from "@paperback/types";
 export const DOMAIN = "https://www.mgeko.cc";
 
 /**
- * Lifetime of the cached /jumbo/manga payload.
- *
- * 0.8 made one request for the whole homepage, 0.9 asks for each discover section separately;
- * caching keeps that at one request per home load.
+ * Lifetime of the cached filter options (genres / status / type) scraped from /browse-comics.
  */
-export const DISCOVER_CACHE_TTL_MS = 60_000;
-
-/** Application state key + lifetime for the cached genre list (0.8 re-fetched it for every search). */
-export const GENRES_STATE_KEY = "McReader:genres";
 export const GENRES_STATE_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** Application state key for the cached filter options. */
+export const FILTER_OPTIONS_STATE_KEY = "McReader:filterOptions";
+
+/** Application state key for the "Safe Mode" setting (hide NSFW by default, like the site). */
+export const SAFE_MODE_STATE_KEY = "McReader:safeMode";
 
 /** Endpoint that renders the browse grid + pagination as JSON (the site's own loader). */
 export const BROWSE_DATA_URL = `${DOMAIN}/browse-comics/data/`;
 
 /**
  * Discover section id -> `/browse-comics/data/` `sort` value.
- *
- * NOTE: the old site took `filter=Views|New|Updated`; the redesigned browse page only knows
- * `sort`, so these are the closest equivalents.
  */
 export const DISCOVER_SORTS: Record<string, string> = {
-    most_viewed: "popular_all_time",
-    new: "recently_added",
-    updated: "latest",
+    popular_all_time: "popular_all_time",
+    top_rated: "rating",
+    latest_updates: "latest",
 };
+
+/** The site's own browse sort values, exposed as 0.9 sorting options. */
+export const SORTING_OPTIONS: SortingOption[] = [
+    { id: "rating", label: "Top Rated" },
+    { id: "latest", label: "Latest" },
+    { id: "recently_added", label: "Recently Added" },
+    { id: "popular_daily", label: "Popular Daily" },
+    { id: "popular_weekly", label: "Popular Weekly" },
+    { id: "popular_monthly", label: "Popular Monthly" },
+    { id: "popular_all_time", label: "Popular All Time" },
+    { id: "az", label: "Title (A-Z)" },
+    { id: "za", label: "Title (Z-A)" },
+];
+
+/** Sort used when the caller sends no sorting option. */
+export const DEFAULT_SORT = "latest";
 
 /** Shape of one `/browse-comics/data/` JSON response. */
 export type McReaderBrowseData = {
@@ -48,15 +60,28 @@ export type McReaderPagingMetadata = {
     completed?: boolean;
 };
 
+/** One option of a browse filter row (genre chip / status / type). */
+export type McReaderFilterOption = {
+    id: string;
+    title: string;
+};
+
+/** The filters the site's browse form offers, scraped from /browse-comics. */
+export type McReaderFilterOptions = {
+    genres: McReaderFilterOption[];
+    statuses: McReaderFilterOption[];
+    types: McReaderFilterOption[];
+};
+
+/** Alias kept for the discover-genres grid. */
+export type McReaderGenre = McReaderFilterOption;
+
 /** Metadata produced by `McReaderSearchForm.getSearchQueryMetadata()`. */
 export type McReaderSearchMetadata = {
     genre?: string;
-};
-
-/** A genre option used by the advanced search form. */
-export type McReaderGenre = {
-    id: string;
-    title: string;
+    genres?: string[];
+    status?: string;
+    type?: string;
 };
 
 /** Narrow a `Metadata`/state value to a plain JSON object without using `any`. */
@@ -75,11 +100,22 @@ export function readPagingMetadata(metadata: Metadata | undefined): McReaderPagi
     };
 }
 
-/** Read the genre selection the advanced search form put in the query metadata. */
+/** Read the filter selection the advanced search form put in the query metadata. */
 export function readSearchMetadata(metadata: Metadata | undefined): McReaderSearchMetadata {
     if (!isPlainRecord(metadata)) return {};
     const genre = metadata["genre"];
-    return { genre: typeof genre === "string" ? genre : undefined };
+    const rawGenres = metadata["genres"];
+    const genres = Array.isArray(rawGenres)
+        ? rawGenres.filter((entry): entry is string => typeof entry === "string" && entry !== "")
+        : [];
+    const status = metadata["status"];
+    const type = metadata["type"];
+    return {
+        genre: typeof genre === "string" && genre !== "" ? genre : undefined,
+        genres: genres.length > 0 ? genres : undefined,
+        status: typeof status === "string" && status !== "" ? status : undefined,
+        type: typeof type === "string" && type !== "" ? type : undefined,
+    };
 }
 
 /** Build the "next page" token for `PagedResults`. */

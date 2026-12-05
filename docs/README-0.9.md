@@ -238,3 +238,24 @@ checks cover both paths: a chapter whose fixture images live under `mdx-gated/` 
 is sent) is unlocked end-to-end, and a failing web view still raises the bypass prompt naming the settings row
 (246 checks). MadaraDex 3.3.9 -> 3.4.0.
 
+## 2.2.0 McReader: the site's filters, sorting and Safe Mode (2026-12-05)
+
+The Inkdex `0.9/stable` **Mgeko** port reaches the same `/browse-comics/data/` endpoint this source already
+used, but uses more of what that endpoint accepts. Its behaviour was ported here (the source names differ: the
+site is served as mgeko.cc, the repository calls it McReader):
+
+- Discover is now the site's own four shelves: **Popular All Time** (`featured`, `sort=popular_all_time`),
+  **Top Rated** (`prominentCarousel`, `sort=rating`), **Latest Updates** (`simpleCarousel`, `sort=latest`) and a
+  **Genres** grid built from the browse page. Paging still walks `page` while `page < num_pages`.
+- `getSortingOptions()` exposes the site's nine sort values (Top Rated, Latest, Recently Added, Popular
+  Daily/Weekly/Monthly/All Time, Title A-Z/Z-A); the chosen option is now sent as `sort` (it used to be ignored).
+- The advanced search form is built from the page: genre chips (`button.chip[data-group='include_genres']`,
+  spaces become underscores) as a multi-select, plus the `select#bf-status` and `select#bf-type` option lists.
+  Metadata carries `{genres, status, type}`; `include_genres` is comma-joined, so several genres widen a search.
+- **Safe Mode** is a `ToggleRow` in the settings form (state `McReader:safeMode`, on by default) and every browse
+  call sends `safe_mode=1|0`, the same flag the site's own filter uses.
+
+Filter options are cached in application state for a day, and a Cloudflare challenge during the scrape still
+surfaces as the bypass prompt. Harness: 258 checks (up from 253), including the genre grid, the query
+parameters, the sorting list and both Safe Mode states. McReader 2.1.5 -> 2.2.0.
+

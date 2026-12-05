@@ -1,5 +1,5 @@
 /**
- * McReader 0.9 settings form: Cloudflare bypass.
+ * McReader 0.9 settings form: Cloudflare bypass + the site's "Safe Mode" preference.
  *
  * 0.9 has no Discover-tab cloud button (that was 0.8). The supported entry point is a
  * WebViewRow in the extension's settings form: it opens a URL in the app's own web view,
@@ -11,7 +11,7 @@
  * it ignores them nothing changes.
  */
 
-import { Form, LabelRow, Section, WebViewRow } from "@paperback/types";
+import { Form, LabelRow, Section, ToggleRow, WebViewRow } from "@paperback/types";
 import type { Cookie, FormSectionElement, Request } from "@paperback/types";
 
 export type BypassSettingsOptions = {
@@ -25,6 +25,10 @@ export type BypassSettingsOptions = {
     webViewCookies: () => Readonly<Record<string, string>>;
     /** Persist the cookies the web view collected. */
     storeCookies: (cookies: Cookie[]) => Promise<void>;
+    /** Current "Safe Mode" value; defaults to on, like the site. */
+    safeMode?: () => boolean;
+    /** Persist the "Safe Mode" toggle. */
+    setSafeMode?: (value: boolean) => void;
 };
 
 export class McReaderSettingsForm extends Form {
@@ -50,7 +54,32 @@ export class McReaderSettingsForm extends Form {
             cookies: { ...this.options.webViewCookies() },
         };
 
-        return [
+        const sections: FormSectionElement<unknown>[] = [];
+
+        if (this.options.safeMode !== undefined) {
+            sections.push(
+                Section(
+                    {
+                        id: "preferences",
+                        header: "Content",
+                        footer: "Matches the site's own browse filter; turn it off to include adult titles in discover and search.",
+                    },
+                    [
+                        ToggleRow("safeMode", {
+                            title: "Safe Mode",
+                            subtitle: "Hide NSFW content in discover and search. Enabled by default.",
+                            value: this.options.safeMode(),
+                            onValueChange: Application.Selector(
+                                this as McReaderSettingsForm,
+                                "handleSafeModeChange",
+                            ),
+                        }),
+                    ],
+                ),
+            );
+        }
+
+        sections.push(
             Section(
                 {
                     id: "cloudflareBypass",
@@ -73,7 +102,14 @@ export class McReaderSettingsForm extends Form {
                     }),
                 ],
             ),
-        ];
+        );
+
+        return sections;
+    }
+
+    async handleSafeModeChange(value: boolean): Promise<void> {
+        this.options.setSafeMode?.(value);
+        this.reloadForm();
     }
 
     async handleBypassComplete(cookies: Cookie[]): Promise<void> {

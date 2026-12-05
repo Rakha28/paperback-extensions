@@ -34,7 +34,7 @@ The repository root is served from the `gh-pages` branch (built bundles: `versio
 | **MadaraDex** | https://madaradex.org | 3.4.0 | Custom `madaradex-reader` Madara theme; solves the site's Turnstile image check in a web view |
 | **WebtoonXYZ** | https://www.webtoon.xyz | 3.3.3 | Standard WordPress Madara theme |
 | **Mangahub** | https://mangahub.io | 3.2.2 | GraphQL + `enc:v1` AES-GCM chapter decryption |
-| **McReader** | https://mcreader.net | 2.1.5 | Cheerio scraping; JSON `/browse-comics/data/` grid |
+| **McReader** | https://mcreader.net | 2.2.0 | Cheerio scraping; JSON `/browse-comics/data/` grid, site filters and sorting options |
 
 All five provide chapter lists (newest first), chapter pages, search, discover sections, and a Cloudflare
 bypass: 403/503 raises `CloudflareError` so the app can open its bypass web view, and every source exposes the
@@ -61,8 +61,10 @@ has Hot Popular / New / Latest updates shelves.
 `@noble/ciphers` with the `mhub_access` key refresh flow, and a bundled placeholder cover for titles the site
 has no image for (the 0.9 app rejects an empty `imageUrl`).
 
-**McReader** — cheerio scraping of mcreader.net (currently redirecting to mgeko.cc), discover sections, title
-and genre search, page resolution.
+**McReader** — cheerio scraping of mcreader.net (currently redirecting to mgeko.cc), page resolution, and the
+site's own browse API: Popular All Time / Top Rated / Latest Updates shelves, a Genres grid, nine sorting
+options, and advanced search with multi-genre, status and type filters. A Safe Mode toggle in the settings form
+sends the site's `safe_mode` flag (on by default, matching the site).
 
 ## Migrating an old (0.8-era) library
 
