@@ -32,6 +32,53 @@ const CLOUDFLARE_MESSAGE =
     DOMAIN +
     ".";
 
+/** The extension's own challenge solve; registered by main.ts so this module owns no app state. */
+let challengeSolver: ((url: string, html: string) => Promise<boolean>) | undefined;
+
+export function setChallengeSolver(solver: (url: string, html: string) => Promise<boolean>): void {
+    challengeSolver = solver;
+}
+
+/**
+ * A Cloudflare interstitial can also be served as 200 (managed challenge), so it is detected from
+ * the document before cheerio parses it.
+ */
+function looksLikeChallengePage(html: string): boolean {
+    const sample = html.slice(0, 20000).toLowerCase();
+    return (
+        sample.includes("<title>just a moment") ||
+        sample.includes("cf-challenge") ||
+        sample.includes("challenge-platform") ||
+        sample.includes("attention required")
+    );
+}
+
+/**
+ * GET/POST a page, giving the extension's own web-view solve one chance before the app's bypass
+ * prompt: a challenged answer is solved and replayed once. If the replay is challenged too, the
+ * normal CloudflareError path runs, so the Settings row stays the manual fallback.
+ */
+async function fetchPage(
+    url: string,
+    init?: Partial<Request>,
+): Promise<{ response: Response; html: string }> {
+    const request: Request = { url, method: "GET", ...(init ?? {}) };
+    let [response, data] = await Application.scheduleRequest(request);
+    let html = Application.arrayBufferToUTF8String(data);
+
+    const challenged =
+        response.status === 403 || response.status === 503 || looksLikeChallengePage(html);
+    if (challenged && challengeSolver !== undefined) {
+        const solved = await challengeSolver(url, html);
+        if (solved) {
+            [response, data] = await Application.scheduleRequest(request);
+            html = Application.arrayBufferToUTF8String(data);
+        }
+    }
+
+    return { response, html };
+}
+
 /** Every request carries the site referer/origin, the app user agent and 0.8's adult cookies. */
 export class WebtoonXYZInterceptor extends PaperbackInterceptor {
     private readonly jar: BypassCookieJar;
@@ -115,21 +162,20 @@ function loadPage(html: string, url: string): CheerioAPI {
 
 /** GET a page and load it with cheerio. */
 export async function requestHtml(url: string): Promise<CheerioAPI> {
-    const [response, data] = await Application.scheduleRequest({ url, method: "GET" });
+    const { response, html } = await fetchPage(url);
     checkResponse(response, url);
-    return loadPage(Application.arrayBufferToUTF8String(data), url);
+    return loadPage(html, url);
 }
 
 /** POST a form and load the HTML fragment with cheerio (chapter list + madara_load_more). */
 export async function requestFormHtml(url: string, body: string): Promise<CheerioAPI> {
-    const [response, data] = await Application.scheduleRequest({
-        url,
+    const { response, html } = await fetchPage(url, {
         method: "POST",
         headers: { "content-type": "application/x-www-form-urlencoded" },
         body,
     });
     checkResponse(response, url);
-    return loadPage(Application.arrayBufferToUTF8String(data), url);
+    return loadPage(html, url);
 }
 
 // ---------------------------------------------------------------------------

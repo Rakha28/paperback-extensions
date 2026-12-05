@@ -1496,6 +1496,69 @@ export async function verifyWebtoonXYZ(bundlePath) {
     ext.jar.clear();
     return row.request.url;
   });
+  // The extension tries its own web-view solve before it raises the app's bypass prompt: the
+  // app's own bypass sheet injects a script that throws on device, so nothing comes back from it.
+  {
+    const backing = createWebtoonXYZHandlers();
+    const challengeHtml =
+      "<html><head><title>Just a moment...</title></head><body>cloudflare challenge</body></html>";
+    const guardHandlers = [
+      {
+        name: "webtoon-challenge-guard",
+        match: (req) =>
+          String(req.headers.Cookie ?? req.headers.cookie ?? "").indexOf("cf_clearance=") === -1,
+        status: 403,
+        headers: { "Content-Type": "text/html" },
+        body: () => challengeHtml,
+      },
+      ...backing.handlers,
+    ];
+    const solveRuntime = createRuntime({ handlers: guardHandlers });
+    const webViews = [];
+    solveRuntime.Application.executeInWebView = async (context) => {
+      webViews.push(context);
+      return {
+        result: "Relationship Reversal",
+        storage: {
+          cookies: [
+            { name: "cf_clearance", value: "harness-clearance", domain: "www.webtoon.xyz", path: "/" },
+          ],
+        },
+      };
+    };
+    const solveLoaded = loadExtension(bundlePath, solveRuntime);
+    await solveLoaded.extension.initialise();
+    const solved = await checkAsync(
+      "WebtoonXYZ: a blocked page is solved by the extension's own web view",
+      async () => solveLoaded.extension.getMangaDetails("11732"),
+    );
+    if (solved) {
+      check("WebtoonXYZ: the self-solve asks the web view for the challenged page", () => {
+        assertEqual(webViews.length, 1, "expected exactly one executeInWebView call");
+        const context = webViews[0];
+        const pageUrl = "https://www.webtoon.xyz/?p=11732";
+        assertEqual(context.source.baseUrl, pageUrl, "web view baseUrl");
+        assert(context.source.loadImages === false, "the solve must not load images");
+        assert(context.inject.indexOf("document.title") !== -1, "inject must read the final document");
+        assert(
+          String(context.source.html).indexOf('location.replace("' + pageUrl + '")') !== -1,
+          "the bootstrap document must navigate to the challenged page",
+        );
+        assert(
+          solveRuntime.requests.some(
+            (entry) =>
+              String(entry.headers.Cookie ?? entry.headers.cookie ?? "").indexOf(
+                "cf_clearance=harness-clearance",
+              ) !== -1,
+          ),
+          "the clearance from the web view must be sent on the replayed request",
+        );
+        assertEqual(solved.mangaInfo.primaryTitle, "Relationship Reversal", "the replayed page must parse");
+        return webViews.length;
+      });
+    }
+  }
+
   const details = await checkAsync("WebtoonXYZ: getMangaDetails('11732')", async () => {
     const value = await ext.getMangaDetails("11732");
     assert(value && value.mangaInfo, "getMangaDetails must return a SourceManga with mangaInfo");

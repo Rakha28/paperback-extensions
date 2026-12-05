@@ -24,6 +24,7 @@ import type WebtoonXYZConfig from "./pbconfig";
 import { WebtoonXYZSearchForm } from "./forms";
 import { WebtoonXYZSettingsForm } from "./settings";
 import { BypassCookieJar } from "./bypassCookies";
+import { solveCloudflareChallenge } from "./bypassWebView";
 import {
     DIRECTORY_PATH,
     DISCOVER_INITIAL_PAGE_SIZE,
@@ -52,6 +53,7 @@ import {
     requestHtml,
     resolveMangaPath,
     resolvePostId,
+    setChallengeSolver,
     WebtoonXYZInterceptor,
 } from "./network";
 import {
@@ -98,6 +100,9 @@ export class WebtoonXYZExtension implements ExtensionImpl<typeof WebtoonXYZConfi
         this.cookieStorage.registerInterceptor();
         this.rateLimiter.registerInterceptor();
         this.interceptor.registerInterceptor();
+        // A challenged page is first solved inside the extension; only a failed solve reaches the
+        // app's bypass prompt (Settings row).
+        setChallengeSolver((url, html) => this.solveBypassChallenge(url, html));
     }
 
     // -----------------------------------------------------------------------
@@ -397,6 +402,48 @@ export class WebtoonXYZExtension implements ExtensionImpl<typeof WebtoonXYZConfi
             if (cookie.expires !== undefined && cookie.expires.getTime() <= now) continue;
             this.cookieStorage.setCookie(cookie);
         }
+    }
+
+    /**
+     * Best-effort solve before the app's bypass prompt. The app's own sheet injects a script that
+     * throws on device, so the clearance never comes back; this runs the challenged page in
+     * `executeInWebView` with our own inject instead. Returns false when the challenge needs a
+     * human tap, which lets the normal CloudflareError prompt appear.
+     */
+    private async solveBypassChallenge(url: string, _html: string): Promise<boolean> {
+        void _html; // The web view loads the live page, not a snapshot of the challenge document.
+        try {
+            const userAgent = await Application.getDefaultUserAgent();
+            const result = await solveCloudflareChallenge({
+                pageUrl: url,
+                cookies: this.bypassSeedCookies(),
+                userAgent,
+            });
+            console.log("WebtoonXYZ bypass: " + result.detail);
+            if (result.cookies.length > 0) await this.storeBypassCookies(result.cookies);
+            return result.solved;
+        } catch (error) {
+            console.log("WebtoonXYZ bypass: web view failed: " + errorMessage(error));
+            return false;
+        }
+    }
+
+    /** Cookies the extension already holds, in the shape `executeInWebView` expects. */
+    private bypassSeedCookies(): Cookie[] {
+        const cookies: Cookie[] = [];
+        const seen = new Set<string>();
+        const domain = DOMAIN.replace(/^https?:\/\//, "");
+        for (const [name, value] of Object.entries(this.jar.values())) {
+            if (name === "" || value === "" || seen.has(name)) continue;
+            seen.add(name);
+            cookies.push({ name, value, domain, path: "/" });
+        }
+        for (const cookie of this.cookieStorage.cookies) {
+            if (cookie.name === "" || cookie.value === "" || seen.has(cookie.name)) continue;
+            seen.add(cookie.name);
+            cookies.push({ ...cookie, domain: cookie.domain === "" ? domain : cookie.domain });
+        }
+        return cookies;
     }
 
     async cloudflareBypassCompleted(

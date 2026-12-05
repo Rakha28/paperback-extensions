@@ -259,3 +259,30 @@ Filter options are cached in application state for a day, and a Cloudflare chall
 surfaces as the bypass prompt. Harness: 258 checks (up from 253), including the genre grid, the query
 parameters, the sorting list and both Safe Mode states. McReader 2.1.5 -> 2.2.0.
 
+## 3.4.0 WebtoonXYZ: solve the challenge inside the extension (2026-12-05)
+
+The app-side bypass sheet has never worked on this build: on every page it opens, its own injected script throws
+`SyntaxError: Return statements are only valid inside functions` (WKWebView `WKJavaScriptExceptionLineNumber=1`),
+so no `cf_clearance` ever comes back and the same 403 is served again. The two public 0.9 ecosystems do not offer
+a workaround either: all 39 kitty-extensions sources and the Inkdex `0.9/stable` bundles rely on
+`CloudflareError` alone, and none contains Cloudflare code in a web view (`executeInWebView` appears only for
+reader-token discovery and chapter-page scraping).
+
+So WebtoonXYZ now attempts the solve itself before it raises the prompt:
+
+1. `fetchPage()` in `src/WebtoonXYZ/network.ts` flags a page as challenged when the status is 403/503 or when
+   the document is a Cloudflare interstitial served with 200 (`<title>just a moment`, `challenge-platform`,
+   `attention required`), and calls the solver registered by `initialise()`.
+2. `src/WebtoonXYZ/bypassWebView.ts` builds a tiny bootstrap document at the challenged URL's origin whose script
+   navigates to that URL, so the site's real challenge runs in a normal top-level page with the extension's
+   cookies as `storage.cookies`. The inject reports `document.title` plus the body text, so the solve knows
+   whether a clearance arrived (the same top-level `return` form used by the Inkdex bundles also works here).
+3. The returned cookies go into the bypass jar and the cookie store, the original request is replayed once, and
+   only a replay that is still challenged raises `CloudflareError` (the Settings row stays the manual fallback).
+   Every stage logs `WebtoonXYZ bypass: ...` for the device log.
+
+Harness: 260 checks (up from 258). One runtime answers every request with the challenge page and supplies
+`executeInWebView`; the checks assert the web view opens the challenged URL with `loadImages: false`, that the
+clearance it returns is sent on the replay, and that the page then parses. The older 403-only run still asserts
+`cloudflareError` reaches the app when the solve yields nothing. WebtoonXYZ 3.3.3 -> 3.4.0.
+
