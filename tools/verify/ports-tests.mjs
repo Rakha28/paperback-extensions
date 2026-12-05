@@ -1122,6 +1122,87 @@ export async function verifyMadaraDex(bundlePath) {
           for (const cookie of ext.cookieStorage.cookies) ext.cookieStorage.deleteCookie(cookie);
           return after - before;
         });
+
+        await checkAsync("MadaraDex: a gated chapter is unlocked by the site's image-auth flow", async () => {
+          const original = runtime.Application.executeInWebView;
+          let captured = null;
+          runtime.Application.executeInWebView = async (context) => {
+            captured = context;
+            // Stand-in for the page we build: it POSTs the form with the token it minted.
+            const form = new URLSearchParams();
+            form.set("action", "mdx_image_auth_refresh");
+            form.set("chapter_claim", "harness-claim");
+            form.set("chapter_challenge", "harness-turnstile-challenge");
+            form.set("cf-turnstile-response", "harness-turnstile-token");
+            form.set("manual_verification", "0");
+            const [response] = await runtime.Application.scheduleRequest({
+              url: "https://madaradex.org/wp-admin/admin-ajax.php",
+              method: "POST",
+              headers: { "content-type": "application/x-www-form-urlencoded; charset=UTF-8" },
+              body: form.toString(),
+            });
+            return {
+              result: response.status === 200 ? "mdx:ok:authorized" : "mdx:fail:auth-" + response.status,
+              storage: { cookies: response.cookies },
+            };
+          };
+
+          let gated = null;
+          try {
+            gated = await ext.getChapterDetails({ ...chapters[0], chapterId: "chapter-gated" });
+          } finally {
+            runtime.Application.executeInWebView = original;
+          }
+
+          assertEqual(gated.pages.length, 14, "gated chapter page images");
+          assert(captured, "the extension must run the site's image-auth flow in a web view");
+          assert(
+            captured.source.baseUrl.indexOf("/chapter-gated/") !== -1,
+            "the web view origin must be the chapter page, got: " + captured.source.baseUrl,
+          );
+          assertEqual(captured.inject, "document.title", "inject must be an expression (a top-level return is a SyntaxError)");
+          const html = String(captured.source.html);
+          assert(html.indexOf("0x4AAAAAAGNLR_CpM-A7cc8i") !== -1, "the page must render the site's Turnstile widget");
+          assert(html.indexOf("mdx_image_auth_refresh") !== -1, "the page must POST the plugin's action");
+          assert(html.indexOf("harness-turnstile-challenge") !== -1, "the page must bind the token to the server-issued challenge");
+          assert(Array.isArray(captured.storage.cookies), "the web view must be seeded with the stored cookies");
+
+          const challengePost = fixture.state.imageAuth.find((entry) => entry.status === 403);
+          assert(challengePost, "the tokenless POST to /wp-admin/admin-ajax.php was never made");
+          assertIncludes(challengePost.body, "chapter_claim=", "the tokenless POST must carry the chapter claim");
+          assertEqual(
+            challengePost.referer,
+            "https://madaradex.org/title/wireless-onahole/chapter-gated/",
+            "the image-auth POST must be sent from the chapter page",
+          );
+
+          const gatedImage = runtime.requests.filter((request) => request.url.indexOf("/mdx-gated/") !== -1).pop();
+          assert(gatedImage, "the gated image was never requested");
+          const cookieHeader = String(gatedImage.headers.cookie ?? gatedImage.headers.Cookie ?? "");
+          assertIncludes(cookieHeader, "mdx_ready=6.4242424242", "the granted cookie must reach the CDN");
+
+          for (const cookie of ext.cookieStorage.cookies) ext.cookieStorage.deleteCookie(cookie);
+          ext.jar.clear();
+          return gated.pages.length;
+        });
+
+        await checkAsync("MadaraDex: a failed image-auth attempt still raises the bypass prompt", async () => {
+          const original = runtime.Application.executeInWebView;
+          runtime.Application.executeInWebView = async () => ({ result: "mdx:fail:auth-403", storage: { cookies: [] } });
+          let message = "";
+          try {
+            await ext.getChapterDetails({ ...chapters[0], chapterId: "chapter-gated" });
+          } catch (error) {
+            message = String(error && error.message ? error.message : error);
+          } finally {
+            runtime.Application.executeInWebView = original;
+            for (const cookie of ext.cookieStorage.cookies) ext.cookieStorage.deleteCookie(cookie);
+            ext.jar.clear();
+          }
+          assert(message.indexOf("MADARADEX IMAGE CHECK") !== -1, "expected the image-check prompt, got: " + JSON.stringify(message));
+          assert(message.indexOf("Open MadaraDex to pass the check") !== -1, "the prompt must point at the settings row");
+          return message;
+        });
       }
     }
   }

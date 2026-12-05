@@ -104,7 +104,10 @@ export class MadaraDexInterceptor extends PaperbackInterceptor {
   }
 
   private refererFor(url: string): string {
-    if (isCdnUrl(url)) {
+    // Both hosts that check the Referer are chapter-scoped: the image CDN, and the
+    // site's image-authorization POST (/wp-admin/admin-ajax.php), which is sent from the
+    // chapter page by the site's own JS.
+    if (isCdnUrl(url) || url.includes("/wp-admin/admin-ajax.php")) {
       const lastChapterUrl = Application.getState(LAST_CHAPTER_URL_STATE_KEY);
       if (typeof lastChapterUrl === "string" && lastChapterUrl.startsWith("http")) return lastChapterUrl;
     }
@@ -220,10 +223,11 @@ export type ImageProbeResult = "ok" | "blocked" | "error";
  * Try to fetch one chapter image and report whether the CDN blocked it.
  *
  * NOTE: the CDN is guarded by the site's Turnstile image-protection plugin (Turnstile key
- * lives in the page's inline `mdxImageProtection` config). The extension cannot solve
- * Turnstile; this probe exists so `getChapterDetails` can throw a CloudflareError that
- * makes the app open its bypass web view on the chapter page. Once the site's own JS ran
- * the check and set the `mdx_ready` cookie, later images are (best effort) allowed.
+ * lives in the page's inline `mdxImageProtection` config). `getChapterDetails` uses this
+ * probe twice: first to detect that the chapter needs the check, and again after
+ * imageAuth.ts ran the site's own authorization flow in a web view. A still-blocked probe
+ * after that becomes a CloudflareError, so the user can always fall back to the settings
+ * bypass row.
  */
 export async function probeImageAccess(pageUrl: string, chapterPageUrl: string): Promise<ImageProbeResult> {
   try {
@@ -242,7 +246,7 @@ export async function probeImageAccess(pageUrl: string, chapterPageUrl: string):
   }
 }
 
-/** Whether the site's image-verification cookie is stored (set by the bypass web view). */
+/** Whether the site's image-verification cookie is stored (set by imageAuth.ts or the bypass row). */
 export function hasImageAuthCookie(cookies: ReadonlyArray<Readonly<Cookie>>): boolean {
   return cookies.some((cookie) => cookie.name === IMAGE_AUTH_COOKIE && cookie.value !== "");
 }

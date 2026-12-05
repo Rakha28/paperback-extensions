@@ -69,12 +69,10 @@ HiperDex, its own client bundle. Live drift is the residual risk.
 `cdn.madaradex.org` only serves chapter images after the site's image-protection JS completes a Cloudflare
 Turnstile check and stores an `mdx_ready` cookie (the flow is reproduced in `.recon/live/image-protection.js`).
 The extension returns the `data-mdx-protected-src` URLs, always sends the chapter page as `Referer`, and, once
-the bypass has stored the cookie, sets `mdx_ready` on the CDN request itself. `getChapterDetails` still probes
-the first image and, with `interceptResponse`, raises `CloudflareError` on a CDN 403 so the app opens its
-bypass web view on the chapter page. Completing Turnstile there is a manual step the extension cannot
-automate; if the app's image loader bypassed extension interceptors the cookie header would not apply, but 0.9
-does run image requests through them (the reported HiperDex 403 came from exactly that path). Metadata,
-chapter lists, search and home are unaffected and fully tested.
+a grant has been stored, sets `mdx_ready` on the CDN request itself. Since 3.4.0 `getChapterDetails` probes the
+first image and, on a CDN 403, solves the site's own check in a web view (`src/MadaraDex/imageAuth.ts`, see the
+3.4.0 note below); the bypass prompt and its settings row remain as the manual fallback when the web view cannot
+solve it. Metadata, chapter lists, search and home are unaffected and fully tested.
 
 ## Known residual risks
 
@@ -208,4 +206,35 @@ The harness now opens all five settings forms, runs the completion handler with 
 request carries it, deletes the cookie store entry and asserts the jar still applies it (244 checks).
 HiperDex 3.3.6 -> 3.3.7, MadaraDex 3.3.8 -> 3.3.9, Mangahub 3.2.1 -> 3.2.2, McReader 2.1.4 -> 2.1.5,
 WebtoonXYZ 3.3.2 -> 3.3.3.
+
+## 3.4.0 MadaraDex: image unlock inside the extension (2026-12-05)
+
+On device the app's own bypass web view never completed MadaraDex's image check: the app log shows its injected
+script failing on every page with `SyntaxError: Return statements are only valid inside functions` and no
+`mdx_ready` grant came back, so every chapter ended in the "MADARADEX IMAGE CHECK" prompt even after the check
+had been "passed". The extension now performs the site's authorization flow itself, mirroring what
+keiyoushi/extensions does on Android:
+
+1. `getChapterDetails` keeps the chapter document and probes the first page; it acts only when
+   `cdn.madaradex.org` answers 403.
+2. `src/MadaraDex/imageAuth.ts` reads the plugin config from the page (`mdxImageProtection`: `refreshUrl`,
+   `siteKey`, `action`) and the first `data-mdx-chapter-claim`, then POSTs `action=mdx_image_auth_refresh` with an
+   empty Turnstile token, which answers `{success:false, data:{verificationRequired:true, challenge}}`.
+3. It renders the site's Turnstile widget (same sitekey, `action` and `cData=challenge`) inside
+   `Application.executeInWebView` with the chapter page as origin and base URL; the page POSTs the token back with
+   `credentials:'include'`, so the grant's `Set-Cookie` lands in the web view cookie store. The returned cookies
+   are copied into both the jar and the app cookie store.
+4. The CDN is probed again; only if it is still blocked does the user get the bypass prompt, with the settings row
+   as the manual fallback.
+
+Two details matter. The inject is the bare expression `document.title` because a top-level `return` is exactly
+what the app's web view chokes on; the page reports `mdx:ok` / `mdx:fail:<detail>` there, and it holds the load
+event with a hidden iframe on an unroutable host that it removes when done, so the app reads the cookies after the
+solve instead of before it. And `URLSearchParams` does not exist in the app's JSContext, so every form body is
+encoded by hand (the harness' runtime-compatibility check fails on it).
+
+Every stage logs `MadaraDex image auth: ...` so a failing device run can be traced from the app log. New harness
+checks cover both paths: a chapter whose fixture images live under `mdx-gated/` (403 until `mdx_ready` 6.4242424242
+is sent) is unlocked end-to-end, and a failing web view still raises the bypass prompt naming the settings row
+(246 checks). MadaraDex 3.3.9 -> 3.4.0.
 

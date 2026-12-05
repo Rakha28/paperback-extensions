@@ -61,10 +61,14 @@ function fixtures() {
   });
   const page2 = '<div class="listing-chapters_wrap"><ul class="main version-chap">' + older.join("\n") + "</ul></div>";
 
+  const chapterHtml = loadFixture("madaradex_chapter.html");
   cache = {
     home: loadFixture("madaradex_home.html"),
     detail: detailHtml,
-    chapter: loadFixture("madaradex_chapter.html"),
+    chapter: chapterHtml,
+    // Same chapter page, but every image sits behind the Turnstile gate (mdx-gated/...),
+    // so getChapterDetails has to run the site's image-authorization flow.
+    gatedChapter: chapterHtml.replace(/manga_6883c2688d44f\/chapter-1\//g, "manga_6883c2688d44f/mdx-gated/"),
     all: loadFixture("madaradex_all.html"),
     search: loadFixture("madaradex_search.html"),
     page1,
@@ -78,6 +82,15 @@ function pathOf(url) {
   return new URL(url).pathname;
 }
 
+/** Case-insensitive header lookup (the app may send lower- or upper-case names). */
+function headerOf(headers, name) {
+  const wanted = String(name).toLowerCase();
+  for (const key of Object.keys(headers ?? {})) {
+    if (key.toLowerCase() === wanted) return String(headers[key] ?? "");
+  }
+  return "";
+}
+
 function pageOf(url) {
   const value = new URL(url).searchParams.get("mdxr_chapter_page");
   const page = Number(value ?? "1");
@@ -85,7 +98,7 @@ function pageOf(url) {
 }
 
 export function createMadaraDexHandlers() {
-  const state = { ajaxPages: [], requests: [], legacyRequests: [], fallbackRequests: [] };
+  const state = { ajaxPages: [], requests: [], legacyRequests: [], fallbackRequests: [], imageAuth: [] };
 
   const record = (req) => {
     state.requests.push({ method: req.method, url: req.url, body: req.body });
@@ -115,12 +128,40 @@ export function createMadaraDexHandlers() {
       },
     },
     {
+      name: "madaradex-image-auth-challenge",
+      // First POST of the site's image plugin: no Turnstile token yet -> 403 + challenge.
+      match: (req) =>
+        req.method === "POST" &&
+        pathOf(req.url) === "/wp-admin/admin-ajax.php" &&
+        String(req.body ?? "").indexOf("cf-turnstile-response=harness-turnstile-token") === -1,
+      headers: { "Content-Type": "application/json" },
+      status: 403,
+      body: (req) => {
+        state.imageAuth.push({ body: String(req.body ?? ""), referer: headerOf(req.headers, "referer"), status: 403 });
+        return JSON.stringify({ success: false, data: { verificationRequired: true, challenge: "harness-turnstile-challenge" } });
+      },
+    },
+    {
+      name: "madaradex-image-auth-grant",
+      // Second POST (from the web view): valid token -> success + the mdx_ready grant.
+      match: (req) =>
+        req.method === "POST" &&
+        pathOf(req.url) === "/wp-admin/admin-ajax.php" &&
+        String(req.body ?? "").indexOf("cf-turnstile-response=harness-turnstile-token") !== -1,
+      headers: { "Content-Type": "application/json" },
+      cookies: [{ name: "mdx_ready", value: "6.4242424242", domain: ".madaradex.org", path: "/" }],
+      body: (req) => {
+        state.imageAuth.push({ body: String(req.body ?? ""), referer: headerOf(req.headers, "referer"), status: 200 });
+        return JSON.stringify({ success: true, data: { scheme: "6", expiresAt: 1900000000 } });
+      },
+    },
+    {
       name: "madaradex-chapter-page",
       match: (req) => req.method === "GET" && /\/title\/[^/]+\/chapter[^/]*\/?$/.test(pathOf(req.url)),
       headers: { "Content-Type": "text/html" },
       body: (req) => {
         record(req);
-        return fixtures().chapter;
+        return /\/chapter-gated\/?$/.test(pathOf(req.url)) ? fixtures().gatedChapter : fixtures().chapter;
       },
     },
     {
@@ -281,6 +322,17 @@ export function createMadaraDexHandlers() {
       match: (req) => req.method === "HEAD",
       headers: {},
       body: () => "",
+    },
+    {
+      name: "madaradex-cdn-gated",
+      // The mdx-gated images only render once the image-auth flow granted mdx_ready.
+      match: (req) =>
+        req.url.indexOf("https://cdn.madaradex.org/") === 0 &&
+        req.url.indexOf("/mdx-gated/") !== -1 &&
+        headerOf(req.headers, "cookie").indexOf("mdx_ready=6.4242424242") === -1,
+      headers: { "Content-Type": "text/html" },
+      status: 403,
+      body: () => "<html><head><title>Attention Required! | Cloudflare</title></head><body>cf-chl-bypass</body></html>",
     },
     {
       name: "madaradex-cdn-blocked",

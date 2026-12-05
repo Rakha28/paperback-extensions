@@ -31,7 +31,7 @@ The repository root is served from the `gh-pages` branch (built bundles: `versio
 | Extension | Site | Version | Notes |
 | --- | --- | --- | --- |
 | **HiperDex** | https://hiperdex.com (also served on hiperdex.tv) | 3.3.7 | New client-rendered tRPC SPA; accepts 0.8-era chapter ids |
-| **MadaraDex** | https://madaradex.org | 3.3.9 | Custom `madaradex-reader` Madara theme; resolves legacy numeric manga ids |
+| **MadaraDex** | https://madaradex.org | 3.4.0 | Custom `madaradex-reader` Madara theme; solves the site's Turnstile image check in a web view |
 | **WebtoonXYZ** | https://www.webtoon.xyz | 3.3.3 | Standard WordPress Madara theme |
 | **Mangahub** | https://mangahub.io | 3.2.2 | GraphQL + `enc:v1` AES-GCM chapter decryption |
 | **McReader** | https://mcreader.net | 2.1.5 | Cheerio scraping; JSON `/browse-comics/data/` grid |
@@ -109,12 +109,12 @@ after the repository is refreshed.
 - **Cloudflare.** All three 2026 sites are Cloudflare-protected. If a request returns 403/503 the extension
   raises `CloudflareError` and the app opens a web view; completing the challenge stores the cookies.
 - **MadaraDex chapter images.** `cdn.madaradex.org` is guarded by the site's own Turnstile image-protection
-  plugin. Chapter pages expose the real image URLs in `data-mdx-protected-src`, and the extension returns them,
-  but the site only allows them after its JS completes a Turnstile check and sets an `mdx_ready` cookie. The
-  extension probes the first image and raises `CloudflareError` on 403 so the app's bypass web view can run that
-  check; `cloudflareBypassCompleted` stores the resulting cookies. Because the app's image loader does not use
-  extension interceptors, the images may still fail to render even though metadata, chapters, search and home
-  work. Treat chapter images on MadaraDex as best-effort until the app exposes per-image headers/cookies.
+  plugin: chapter pages expose the real URLs in `data-mdx-protected-src`, but the site only serves them once its
+  JS completes a Turnstile check and sets a per-chapter `mdx_ready` cookie. `getChapterDetails` probes the first
+  page and, on 403, runs that flow itself (`src/MadaraDex/imageAuth.ts`): it reads the plugin config and chapter
+  claim from the page, asks the server for a challenge, renders the site's Turnstile widget in the app web view
+  (origin = the chapter page) and stores the grant that comes back. The Settings row stays as the manual fallback
+  if the web view cannot solve it. Metadata, chapter lists, search and home never depend on this.
 - **HiperDex domain.** The site serves the same app on `hiperdex.com` and `hiperdex.tv` today; the extension
   uses `hiperdex.com`. Change `DOMAIN` in `src/HiperDex/models.ts` if the canonical host changes.
 - **Live-site validation.** The development machine cannot reach the sites (ISP block), so the ports were
