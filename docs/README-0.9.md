@@ -375,3 +375,19 @@ The refusal path is also diagnosable from the log now: `postAccess` keeps the co
 logs `MadaraDex reader: challenge answered HTTP <status> (<content-type>[, Cloudflare challenge]): <body>` (240
 chars). The config is logged once per chapter (`scheme`, `action`, `refresh`, `prefix`). A refused challenge or
 grant waits 1.5 s and retries once with `manual_verification=1` before failing. Version: MadaraDex 3.4.2 -> 3.4.3.
+
+## 3.4.4 MadaraDex: the reader exchange runs from the site's origin (2026-12-13)
+
+The 3.4.3 device log answered the question: the 403 is not Cloudflare and not the plugin — it is openresty's own
+`403 Forbidden` HTML page, i.e. the origin refuses the POST when it comes from the app's HTTP client. The endpoint
+accepts the same form from a browser.
+
+`authorizeChapter` therefore keeps the signed exchange but gains a fallback transport: when the direct POST is
+refused, the identical form (same claim, public key, step and signature) is posted from a page on the chapter's
+origin with `fetch(..., {credentials: "include", mode: "same-origin"})` inside
+`Application.executeInWebView`. A hidden iframe pointing at an unroutable host holds the page's load event until the
+fetch settles, and `inject` returns the recorded `{status, contentType, body}` as JSON, so no top-level `return` is
+needed. Both steps (challenge and grant) then use that transport for the rest of the chapter.
+
+Logs: `the origin refused the HTTP client, retrying through the app web view`, `the web view exchange was accepted`,
+and the same `challenge answered HTTP ...` lines for the fallback. Version: MadaraDex 3.4.3 -> 3.4.4.

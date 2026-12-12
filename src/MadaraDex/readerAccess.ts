@@ -443,6 +443,86 @@ function describeRefusal(stage: string, answer: AccessAnswer): string {
   return `MadaraDex reader: ${stage} answered HTTP ${answer.status} (${answer.contentType || "no content-type"}${cf ? ", Cloudflare challenge" : ""}): ${flat || "empty body"}`;
 }
 
+/**
+ * The origin refuses the exchange when it comes from the app's HTTP client (openresty answers
+ * 403 `text/html`), so the same form is posted from a page on the chapter's origin instead. The
+ * hidden iframe holds the load event until the fetch settles, so `inject` reads a finished result.
+ */
+function webViewAccessPage(refreshUrl: string, fields: ReadonlyArray<readonly [string, string]>): string {
+  const script = [
+    "(function () {",
+    '  "use strict";',
+    "  var finished = false;",
+    "  function finish(value) {",
+    "    if (finished) return;",
+    "    finished = true;",
+    "    window.__mdxAccess = value;",
+    "    var hold = document.getElementById('mdx-hold');",
+    "    if (hold && hold.parentNode) hold.parentNode.removeChild(hold);",
+    "  }",
+    `  fetch(${jsLiteral(refreshUrl)}, {`,
+    "    method: 'POST',",
+    "    credentials: 'include',",
+    "    mode: 'same-origin',",
+    "    headers: {",
+    "      'content-type': 'application/x-www-form-urlencoded; charset=UTF-8',",
+    "      'x-requested-with': 'XMLHttpRequest',",
+    "      'accept': 'application/json, text/plain, */*',",
+    "    },",
+    `    body: ${jsLiteral(formEncode(fields))},`,
+    "  }).then(function (response) {",
+    "    return response.text().then(function (text) {",
+    "      finish({ status: response.status, contentType: response.headers.get('content-type') || '', body: text });",
+    "    });",
+    "  }).catch(function (error) {",
+    "    finish({ status: 0, contentType: '', body: String(error) });",
+    "  });",
+    "  setTimeout(function () { finish({ status: 0, contentType: '', body: 'timeout' }); }, 20000);",
+    "})();",
+  ].join("\n");
+  return (
+    '<!doctype html><html><head><meta charset="utf-8"><title>MadaraDex reader</title></head><body>' +
+    '<iframe id="mdx-hold" src="https://10.255.255.1/mdx-hold" style="display:none"></iframe>' +
+    "<script>" +
+    script +
+    "</script></body></html>"
+  );
+}
+
+async function postAccessViaWebView(
+  config: ReaderProtectionConfig,
+  chapterUrl: string,
+  fields: ReadonlyArray<readonly [string, string]>,
+  userAgent: string | undefined,
+): Promise<AccessAnswer> {
+  let execution: Awaited<ReturnType<typeof Application.executeInWebView>> | undefined;
+  try {
+    execution = await Application.executeInWebView({
+      source: {
+        html: webViewAccessPage(config.refreshUrl, fields),
+        baseUrl: chapterUrl,
+        loadCSS: false,
+        loadImages: false,
+        userAgent,
+      },
+      inject: "JSON.stringify(window.__mdxAccess || null)",
+      storage: { cookies: [] },
+      captureConsoleLog: true,
+    });
+  } catch (error) {
+    console.log(`MadaraDex reader: web view failed: ${String((error as Error).message ?? error)}`);
+    return { status: 0, contentType: "", bodyText: "", data: undefined };
+  }
+  const raw = typeof execution.result === "string" ? execution.result : "";
+  let answer: Record<string, unknown> = {};
+  const parsed = parseJson(raw);
+  if (isPlainRecord(parsed)) answer = parsed;
+  const status = typeof answer["status"] === "number" ? answer["status"] : 0;
+  const contentType = typeof answer["contentType"] === "string" ? answer["contentType"] : "";
+  const bodyText = typeof answer["body"] === "string" ? answer["body"] : raw;
+  return { status, contentType, bodyText, data: readAccessData(parseJson(bodyText)) };
+}
+
 /** Wait before a retry, so a rate-limited endpoint can recover. */
 function pause(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -593,21 +673,37 @@ async function authorizeChapterUnlocked(document: CheerioAPI, chapterUrl: string
     userAgent = undefined;
   }
 
+  let useWebView = false;
+  const stage = (fields: ReadonlyArray<readonly [string, string]>): Promise<AccessAnswer> =>
+    useWebView ? postAccessViaWebView(config, chapterUrl, fields, userAgent) : postAccess(config, chapterUrl, fields);
+
   let answer: AccessData | undefined;
   for (let attempt = 0; attempt < 2 && answer === undefined; attempt++) {
-    const begin = await postAccess(config, chapterUrl, [
+    const challengeFields: ReadonlyArray<readonly [string, string]> = [
       ["chapter_claim", claim],
       ["reader_public_key", publicKeyField],
       ["reader_step", "challenge"],
       ["manual_verification", attempt > 0 ? "1" : "0"],
-    ]);
+    ];
+    let begin = await stage(challengeFields);
     if (begin.status !== 200 || begin.data === undefined) {
       console.log(describeRefusal("challenge", begin));
-      if (attempt === 0) {
-        await pause(1500);
-        continue;
+      if (!useWebView) {
+        useWebView = true;
+        console.log("MadaraDex reader: the origin refused the HTTP client, retrying through the app web view");
+        begin = await stage(challengeFields);
+        if (begin.status === 200 && begin.data !== undefined) {
+          console.log("MadaraDex reader: the web view exchange was accepted");
+        }
       }
-      throw new Error(`MadaraDex: the site's reader refused the chapter challenge (HTTP ${begin.status}).`);
+      if (begin.status !== 200 || begin.data === undefined) {
+        console.log(describeRefusal("challenge (web view)", begin));
+        if (attempt === 0) {
+          await pause(1500);
+          continue;
+        }
+        throw new Error(`MadaraDex: the site's reader refused the chapter challenge (HTTP ${begin.status}).`);
+      }
     }
     if (begin.data.challenge === "") {
       throw new Error("MadaraDex: the site's reader answered without a challenge.");
@@ -620,7 +716,7 @@ async function authorizeChapterUnlocked(document: CheerioAPI, chapterUrl: string
       token = await turnstileToken(chapterUrl, config, cData, userAgent);
     }
 
-    const granted = await postAccess(config, chapterUrl, [
+    const granted = await stage([
       ["chapter_claim", claim],
       ["reader_public_key", publicKeyField],
       ["reader_step", "grant"],
