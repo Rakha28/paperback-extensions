@@ -645,17 +645,39 @@ async function turnstileToken(
 
   const execution = await Application.executeInWebView({
     source: { html, baseUrl: chapterUrl, loadCSS: false, loadImages: false, userAgent },
-    inject: "return document.title",
+    inject: TURNSTILE_WAIT_INJECT,
     storage: { cookies: [...cookies] },
     captureConsoleLog: true,
   });
-  const title = typeof execution.result === "string" ? execution.result : "";
-  console.log(`MadaraDex reader: turnstile finished as "${title.slice(0, 80)}"`);
+  const raw = execution.result;
+  const title = typeof raw === "string" ? raw : "";
+  console.log(
+    `MadaraDex reader: turnstile finished as "${title.slice(0, 80)}"` +
+      (typeof raw === "string" ? "" : ` (inject gave ${raw === null ? "null" : typeof raw})`),
+  );
   if (!title.startsWith("mdx-token:")) {
     throw new Error(`MadaraDex: the site's Turnstile check did not complete (${title || "no answer"}).`);
   }
   return title.slice("mdx-token:".length);
 }
+
+/**
+ * The app runs `inject` as soon as the document has loaded, which is before Turnstile has
+ * produced a token (3.4.8 device log: `turnstile finished as "MadaraDex check"`, the page's
+ * initial title). The inject therefore returns a Promise that settles once the widget script
+ * has written its outcome to `document.title`, or after 45 s (the widget itself gives up at 40 s).
+ */
+const TURNSTILE_WAIT_INJECT = [
+  "return new Promise(function (resolve) {",
+  "  var started = Date.now();",
+  "  (function check() {",
+  "    var title = document.title || '';",
+  "    if (title.indexOf('mdx-token:') === 0 || title.indexOf('mdx-fail:') === 0) return resolve(title);",
+  "    if (Date.now() - started > 45000) return resolve('mdx-fail:inject-timeout');",
+  "    setTimeout(check, 200);",
+  "  })();",
+  "});",
+].join("\n");
 
 /** Embed a value as a script literal without letting it close the script tag. */
 function jsLiteral(value: unknown): string {
