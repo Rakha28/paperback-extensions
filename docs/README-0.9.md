@@ -364,3 +364,14 @@ DER signature with Node `crypto`, and serves a page key + AES-GCM cipher body; t
 the challenge/grant exchange, the Turnstile web view (`inject: "document.title"`), decryption to the 34-byte RIFF
 image, the absence of `mdx_ready`/`cf_clearance` on cipher requests, a failing Turnstile message, and the CDN 403 ->
 `CloudflareError` path. Harness: 260 checks. Version: MadaraDex 3.4.1 -> 3.4.2.
+
+## 3.4.3 MadaraDex: serialized reader authorization and refusal diagnostics (2026-12-13)
+
+On device every reader exchange stopped at `MadaraDex reader: challenge answered HTTP 403`. The app asks for
+several chapters at once, and the endpoint refuses a concurrent second challenge for the same reader, so
+authorization is now serialized through a promise queue — one chapter at a time, like the reference client.
+
+The refusal path is also diagnosable from the log now: `postAccess` keeps the content type and body, and a refusal
+logs `MadaraDex reader: challenge answered HTTP <status> (<content-type>[, Cloudflare challenge]): <body>` (240
+chars). The config is logged once per chapter (`scheme`, `action`, `refresh`, `prefix`). A refused challenge or
+grant waits 1.5 s and retries once with `manual_verification=1` before failing. Version: MadaraDex 3.4.2 -> 3.4.3.

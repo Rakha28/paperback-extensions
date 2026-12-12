@@ -367,6 +367,8 @@ function signParts(privateKey: Uint8Array, parts: ReadonlyArray<string>): string
 
 type AccessAnswer = {
   status: number;
+  contentType: string;
+  bodyText: string;
   data: AccessData | undefined;
 };
 
@@ -424,7 +426,26 @@ async function postAccess(
     body: formEncode(fields),
   };
   const [response, data] = await Application.scheduleRequest(request);
-  return { status: response.status, data: readAccessData(parseJson(Application.arrayBufferToUTF8String(data))) };
+  const bodyText = Application.arrayBufferToUTF8String(data);
+  const headers = (response.headers ?? {}) as Record<string, string>;
+  return {
+    status: response.status,
+    contentType: headers["content-type"] ?? headers["Content-Type"] ?? "",
+    bodyText,
+    data: readAccessData(parseJson(bodyText)),
+  };
+}
+
+/** One line for the device log: what the endpoint answered when it refused a step. */
+function describeRefusal(stage: string, answer: AccessAnswer): string {
+  const flat = answer.bodyText.replace(/\s+/g, " ").trim().slice(0, 240);
+  const cf = answer.bodyText.indexOf("cf-challenge") !== -1 || answer.bodyText.indexOf("Just a moment") !== -1;
+  return `MadaraDex reader: ${stage} answered HTTP ${answer.status} (${answer.contentType || "no content-type"}${cf ? ", Cloudflare challenge" : ""}): ${flat || "empty body"}`;
+}
+
+/** Wait before a retry, so a rate-limited endpoint can recover. */
+function pause(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /** Render the Turnstile widget and read its token back through document.title. */
@@ -522,8 +543,27 @@ function cipherUrlOf(page: { imageUrl: string; path: string; asset: string }, im
   return `${originOf(page.imageUrl)}${CIPHER_PREFIX}${remainder.replace(/^\//, "")}?mdx_asset=${encodeURIComponent(page.asset)}`;
 }
 
+/**
+ * Authorizations run one at a time: the site's endpoint refuses a second concurrent
+ * challenge for the same reader, and the app asks for several chapters at once.
+ */
+let authorizeQueue: Promise<unknown> = Promise.resolve();
+
+function serializeAuthorize<T>(task: () => Promise<T>): Promise<T> {
+  const run = authorizeQueue.then(task, task);
+  authorizeQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
 /** Authorize `chapterUrl` from its chapter document and return usable page URLs. */
-export async function authorizeChapter(document: CheerioAPI, chapterUrl: string): Promise<ReaderChapterAccess> {
+export function authorizeChapter(document: CheerioAPI, chapterUrl: string): Promise<ReaderChapterAccess> {
+  return serializeAuthorize(() => authorizeChapterUnlocked(document, chapterUrl));
+}
+
+async function authorizeChapterUnlocked(document: CheerioAPI, chapterUrl: string): Promise<ReaderChapterAccess> {
   const config = readReaderProtection(document);
   if (config === undefined) {
     throw new Error(
@@ -536,6 +576,10 @@ export async function authorizeChapter(document: CheerioAPI, chapterUrl: string)
       `MadaraDex: the chapter page at ${chapterUrl} carries no chapter claim, so its pages cannot be unlocked.`,
     );
   }
+
+  console.log(
+    `MadaraDex reader: config scheme=${config.scheme} action=${config.action} refresh=${config.refreshUrl} prefix=${config.imagePrefix}`,
+  );
 
   const privateKey = await randomBytes(32);
   rememberPrivateKey(chapterUrl, privateKey);
@@ -558,7 +602,11 @@ export async function authorizeChapter(document: CheerioAPI, chapterUrl: string)
       ["manual_verification", attempt > 0 ? "1" : "0"],
     ]);
     if (begin.status !== 200 || begin.data === undefined) {
-      console.log(`MadaraDex reader: challenge answered HTTP ${begin.status}`);
+      console.log(describeRefusal("challenge", begin));
+      if (attempt === 0) {
+        await pause(1500);
+        continue;
+      }
       throw new Error(`MadaraDex: the site's reader refused the chapter challenge (HTTP ${begin.status}).`);
     }
     if (begin.data.challenge === "") {
@@ -581,7 +629,11 @@ export async function authorizeChapter(document: CheerioAPI, chapterUrl: string)
       ["cf-turnstile-response", token],
     ]);
     if (granted.status !== 200 || granted.data === undefined) {
-      console.log(`MadaraDex reader: grant answered HTTP ${granted.status}`);
+      console.log(describeRefusal("grant", granted));
+      if (attempt === 0) {
+        await pause(1500);
+        continue;
+      }
       throw new Error(`MadaraDex: the site's reader refused the chapter grant (HTTP ${granted.status}).`);
     }
     if (granted.data.retryChallenge && attempt === 0) continue;
