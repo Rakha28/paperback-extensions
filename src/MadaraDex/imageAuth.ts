@@ -369,7 +369,7 @@ export async function solveImageChallenge(
       loadImages: false,
       userAgent,
     },
-    inject: "document.title",
+    inject: "return document.title",
     storage: { cookies: seedCookies },
     captureConsoleLog: true,
   });

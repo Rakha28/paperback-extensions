@@ -228,7 +228,7 @@ async function webViewRandomBytes(): Promise<Uint8Array | undefined> {
   try {
     const execution = await Application.executeInWebView({
       source: { html, baseUrl: `${DOMAIN}/`, loadCSS: false, loadImages: false },
-      inject: "document.title",
+      inject: "return document.title",
       storage: { cookies: [] },
     });
     const title = typeof execution.result === "string" ? execution.result : "";
@@ -451,14 +451,20 @@ function webViewAccessPage(): string {
   );
 }
 
+/** Cookie chunks the injected script leaves behind, in case the app loses the script's value. */
+const ANSWER_COOKIE_PREFIX = "mdx_answer_";
+
 /**
- * A synchronous XHR as the injected script: the web view's JavaScript thread blocks until the
- * origin answers, so whatever `inject` returns already holds the finished exchange. An async
- * `fetch` would be reported before it settled and the app would read `null`.
+ * The app runs `inject` as a function body, so the value has to be returned explicitly — a bare
+ * expression is evaluated and thrown away, which is why earlier versions read `null` back. The
+ * exchange is a synchronous XHR: the JavaScript thread blocks until the origin answers, so the
+ * returned string already holds the finished result. A chunked cookie copy is written as a second
+ * channel because cookies do reach the app from these pages.
  */
 function accessInjectScript(refreshUrl: string, fields: ReadonlyArray<readonly [string, string]>): string {
   return [
-    "(function () {",
+    "return (function () {",
+    "  var result;",
     "  try {",
     "    var xhr = new XMLHttpRequest();",
     `    xhr.open('POST', ${jsLiteral(refreshUrl)}, false);`,
@@ -466,16 +472,59 @@ function accessInjectScript(refreshUrl: string, fields: ReadonlyArray<readonly [
     "    xhr.setRequestHeader('x-requested-with', 'XMLHttpRequest');",
     "    xhr.setRequestHeader('accept', 'application/json, text/plain, */*');",
     `    xhr.send(${jsLiteral(formEncode(fields))});`,
-    "    return JSON.stringify({",
+    "    result = {",
     "      status: xhr.status,",
     "      contentType: xhr.getResponseHeader('content-type') || '',",
     "      body: xhr.responseText,",
-    "    });",
+    "    };",
     "  } catch (error) {",
-    "    return JSON.stringify({ status: 0, contentType: '', body: 'web view exchange failed: ' + String(error) });",
+    "    result = { status: 0, contentType: '', body: 'web view exchange failed: ' + String(error) };",
     "  }",
+    "  var json = JSON.stringify(result);",
+    "  try {",
+    "    var encoded = encodeURIComponent(json);",
+    "    for (var index = 0; index * 3000 < encoded.length; index++) {",
+    "      document.cookie = 'mdx_answer_' + index + '=' + encoded.slice(index * 3000, (index + 1) * 3000) + '; path=/; max-age=120';",
+    "    }",
+    "  } catch (ignored) {",
+    "    void ignored;",
+    "  }",
+    "  return json;",
     "})()",
   ].join("\n");
+}
+
+/** Turn one JSON payload into an `AccessAnswer`. */
+function answerFromJson(text: string): AccessAnswer | undefined {
+  const parsed = parseJson(text);
+  if (!isPlainRecord(parsed)) return undefined;
+  const status = typeof parsed["status"] === "number" ? parsed["status"] : 0;
+  const contentType = typeof parsed["contentType"] === "string" ? parsed["contentType"] : "";
+  const bodyText = typeof parsed["body"] === "string" ? parsed["body"] : "";
+  return { status, contentType, bodyText, data: readAccessData(parseJson(bodyText)) };
+}
+
+function decodeCookieValue(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+/** Reassemble the cookie chunks the injected script wrote, if the app kept them. */
+function answerFromCookies(cookies: ReadonlyArray<{ name?: string; value?: string }>): AccessAnswer | undefined {
+  const chunks: Array<{ index: number; value: string }> = [];
+  for (const cookie of cookies) {
+    const name = typeof cookie.name === "string" ? cookie.name : "";
+    if (!name.startsWith(ANSWER_COOKIE_PREFIX)) continue;
+    const index = Number(name.slice(ANSWER_COOKIE_PREFIX.length));
+    if (!Number.isInteger(index)) continue;
+    chunks.push({ index, value: typeof cookie.value === "string" ? cookie.value : "" });
+  }
+  if (chunks.length === 0) return undefined;
+  chunks.sort((left, right) => left.index - right.index);
+  return answerFromJson(decodeCookieValue(chunks.map((chunk) => chunk.value).join("")));
 }
 
 async function postAccessViaWebView(
@@ -503,13 +552,18 @@ async function postAccessViaWebView(
     return { status: 0, contentType: "", bodyText: "", data: undefined };
   }
   const raw = typeof execution.result === "string" ? execution.result : "";
-  let answer: Record<string, unknown> = {};
-  const parsed = parseJson(raw);
-  if (isPlainRecord(parsed)) answer = parsed;
-  const status = typeof answer["status"] === "number" ? answer["status"] : 0;
-  const contentType = typeof answer["contentType"] === "string" ? answer["contentType"] : "";
-  const bodyText = typeof answer["body"] === "string" ? answer["body"] : raw;
-  return { status, contentType, bodyText, data: readAccessData(parseJson(bodyText)) };
+  const cookies = (execution.storage?.cookies ?? []) as ReadonlyArray<{ name?: string; value?: string }>;
+  const injected = raw === "" ? undefined : answerFromJson(raw);
+  const stored = answerFromCookies(cookies);
+  const answer = injected ?? stored;
+  if (answer === undefined) {
+    console.log(
+      `MadaraDex reader: the web view returned nothing (inject ${raw === "" ? "empty" : JSON.stringify(raw.slice(0, 80))}, ${cookies.length} cookie(s))`,
+    );
+    return { status: 0, contentType: "", bodyText: "", data: undefined };
+  }
+  console.log(`MadaraDex reader: web view answered HTTP ${answer.status} through ${injected === undefined ? "cookie chunks" : "inject"}`);
+  return answer;
 }
 
 /** Wait before a retry, so a rate-limited endpoint can recover. */
@@ -561,7 +615,7 @@ async function turnstileToken(
 
   const execution = await Application.executeInWebView({
     source: { html, baseUrl: chapterUrl, loadCSS: false, loadImages: false, userAgent },
-    inject: "document.title",
+    inject: "return document.title",
     storage: { cookies: [] },
     captureConsoleLog: true,
   });

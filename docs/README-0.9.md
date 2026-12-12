@@ -404,3 +404,25 @@ JavaScript thread blocks until the origin answers, so the string `inject` return
 `{status, contentType, body}`. The hidden-iframe load hold and the 20 s timeout are gone, so the fallback also lost
 its two moving parts. Harness: a new check refuses every direct POST with the origin's `403 openresty` page and
 asserts the challenge and the grant both travel through the web view's XHR (261 checks). Version: MadaraDex 3.4.4 -> 3.4.5.
+
+## 3.4.6 all five sources: an inject has to return its value (2026-12-13)
+
+The 3.4.5 device log showed the web view path running and still reading nothing — this time with no error line at all:
+`challenge (web view) answered HTTP 0 (no content-type): empty body`. The bypass row told the same story:
+`MadaraDex bypass: cf_clearance captured; title=\"\"; 4 cookie(s)` — the cookies came back, the title did not.
+
+The app runs `inject` as a **function body**, not as an expression: a bare expression is evaluated and its value
+thrown away, so `executeInWebView` resolved with nothing. (The kitty/Inkdex sources that read data this way all write
+`return window.__allMangaResult__`, which is only legal inside a function body.) Every inject in this repository now
+starts with `return`, so the browser-check solvers finally report the page title and the reader reads its exchange.
+
+The reader keeps a second channel: the injected script also copies its answer into chunked `mdx_answer_<n>` cookies
+(3000 encoded characters each, `max-age=120`), and `postAccessViaWebView` falls back to reassembling them when the
+injected value comes back empty. The log says which channel answered:
+`web view answered HTTP 200 through inject` or `through cookie chunks`, and
+`the web view returned nothing (inject ..., N cookie(s))` when both are empty.
+
+Harness: the Turnstile check now expects `return document.title`, every captured inject must start with `return `,
+and a new check drops the injected value and answers from cookie chunks alone (262 checks).
+Versions: HiperDex 3.3.8 -> 3.3.9, MadaraDex 3.4.5 -> 3.4.6, Mangahub 3.2.3 -> 3.2.4, McReader 2.2.1 -> 2.2.2,
+WebtoonXYZ 3.4.1 -> 3.4.2.

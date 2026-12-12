@@ -34,7 +34,7 @@ export interface ChallengeSolveResult {
 
 /** Kept tiny: the app appends nothing, so this must be a valid expression context. */
 const INJECT =
-  "document.title + '\\n' + (document.body ? document.body.innerText.slice(0, 300) : '')";
+  "return document.title + '\\n' + (document.body ? document.body.innerText.slice(0, 300) : '')";
 
 const CHALLENGE_MARKERS = [
   "just a moment",
