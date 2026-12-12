@@ -614,7 +614,24 @@ async function turnstileToken(
     '  "use strict";',
     `  var CFG = ${settings};`,
     "  var finished = false;",
-    "  function finish(value) { if (finished) return; finished = true; document.title = value; }",
+    // The app reads `inject` when the page finishes loading, and a pending iframe keeps it
+    // loading. One hold stays in flight (replaced if it errors early) until the widget answers.
+    "  var holds = 0;",
+    "  function hold() {",
+    "    if (finished) return;",
+    "    var frame = document.createElement('iframe');",
+    "    frame.className = 'mdx-hold';",
+    "    frame.style.display = 'none';",
+    `    frame.onload = frame.onerror = function () { if (frame.parentNode) frame.parentNode.removeChild(frame); if (holds < ${TURNSTILE_HOLD_LIMIT}) hold(); };`,
+    `    frame.src = ${jsLiteral(TURNSTILE_HOLD_URL)} + '?' + (holds++) + '-' + Date.now();`,
+    "    document.body.appendChild(frame);",
+    "  }",
+    "  function release() {",
+    "    var frames = document.querySelectorAll('iframe.mdx-hold');",
+    "    for (var i = 0; i < frames.length; i++) frames[i].parentNode.removeChild(frames[i]);",
+    "  }",
+    "  function finish(value) { if (finished) return; finished = true; document.title = value; release(); }",
+    "  hold();",
     "  var poll = setInterval(function () {",
     "    if (!window.turnstile || !window.mdxTurnstileLoaded) return;",
     "    clearInterval(poll);",
@@ -643,12 +660,18 @@ async function turnstileToken(
     `<script src="${TURNSTILE_SCRIPT}"></script>` +
     '</head><body><div id="mdx-widget"></div><script>' + script + "</script></body></html>";
 
-  const execution = await Application.executeInWebView({
-    source: { html, baseUrl: chapterUrl, loadCSS: false, loadImages: false, userAgent },
-    inject: TURNSTILE_WAIT_INJECT,
-    storage: { cookies: [...cookies] },
-    captureConsoleLog: true,
-  });
+  let execution: Awaited<ReturnType<typeof Application.executeInWebView>>;
+  try {
+    execution = await Application.executeInWebView({
+      source: { html, baseUrl: chapterUrl, loadCSS: false, loadImages: false, userAgent },
+      inject: "return document.title",
+      storage: { cookies: [...cookies] },
+      captureConsoleLog: true,
+    });
+  } catch (error) {
+    console.log(`MadaraDex reader: turnstile web view failed: ${String((error as Error)?.message ?? error)}`);
+    throw error;
+  }
   const raw = execution.result;
   const title = typeof raw === "string" ? raw : "";
   console.log(
@@ -662,22 +685,14 @@ async function turnstileToken(
 }
 
 /**
- * The app runs `inject` as soon as the document has loaded, which is before Turnstile has
- * produced a token (3.4.8 device log: `turnstile finished as "MadaraDex check"`, the page's
- * initial title). The inject therefore returns a Promise that settles once the widget script
- * has written its outcome to `document.title`, or after 45 s (the widget itself gives up at 40 s).
+ * The app runs `inject` once the page has finished loading and does not await a Promise (3.4.9
+ * device log: the call failed outright). Turnstile answers seconds after load (3.4.8 log:
+ * `turnstile finished as "MadaraDex check"`, the initial title), so the page holds its load
+ * with a hidden iframe to an unroutable address until the widget writes its outcome to the title.
+ * If the network fails a hold fast, another replaces it, up to the limit.
  */
-const TURNSTILE_WAIT_INJECT = [
-  "return new Promise(function (resolve) {",
-  "  var started = Date.now();",
-  "  (function check() {",
-  "    var title = document.title || '';",
-  "    if (title.indexOf('mdx-token:') === 0 || title.indexOf('mdx-fail:') === 0) return resolve(title);",
-  "    if (Date.now() - started > 45000) return resolve('mdx-fail:inject-timeout');",
-  "    setTimeout(check, 200);",
-  "  })();",
-  "});",
-].join("\n");
+const TURNSTILE_HOLD_URL = "https://10.255.255.1/mdx-hold";
+const TURNSTILE_HOLD_LIMIT = 400;
 
 /** Embed a value as a script literal without letting it close the script tag. */
 function jsLiteral(value: unknown): string {

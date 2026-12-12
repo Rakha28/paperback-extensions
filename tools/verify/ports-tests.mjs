@@ -1145,10 +1145,8 @@ export async function verifyMadaraDex(bundlePath) {
 
           const turnstile = webViews.filter((context) => String(context.source.html).indexOf("MadaraDex entropy") === -1);
           assertEqual(turnstile.length, 1, "expected exactly one Turnstile web view");
-          const wait = String(turnstile[0].inject);
-          assertEqual(wait.indexOf("return new Promise(") === 0, true, "the Turnstile inject must wait for the widget, not read the title at load: " + wait);
-          assertIncludes(wait, "mdx-token:", "the Turnstile inject must settle on the token title");
-          assertIncludes(wait, "mdx-fail:", "the Turnstile inject must settle on a failure title");
+          assertEqual(turnstile[0].inject, "return document.title", "the app reads inject synchronously, so the value needs return");
+          assertIncludes(String(turnstile[0].source.html), "mdx-hold", "the Turnstile page must hold its load until the widget answers");
           for (const context of webViews) {
             assertEqual(String(context.inject ?? "").indexOf("return ") === 0, true, "every inject must return its value: " + String(context.inject));
           }
