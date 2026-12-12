@@ -32,19 +32,20 @@ The repository root is served from the `gh-pages` branch (built bundles: `versio
 | --- | --- | --- | --- |
 | **HiperDex** | https://hiperdex.com (also served on hiperdex.tv) | 3.3.7 | New client-rendered tRPC SPA; accepts 0.8-era chapter ids |
 | **MadaraDex** | https://madaradex.org | 3.4.0 | Custom `madaradex-reader` Madara theme; solves the site's Turnstile image check in a web view |
-| **WebtoonXYZ** | https://www.webtoon.xyz | 3.4.0 | Standard WordPress Madara theme; solves a Cloudflare challenge in a web view before the app prompt |
+| **WebtoonXYZ** | https://www.webtoon.xyz | 3.4.1 | Standard WordPress Madara theme; Cloudflare check passed from Settings in the extension's own web view |
 | **Mangahub** | https://mangahub.io | 3.2.2 | GraphQL + `enc:v1` AES-GCM chapter decryption |
 | **McReader** | https://mcreader.net | 2.2.0 | Cheerio scraping; JSON `/browse-comics/data/` grid, site filters and sorting options |
 
 All five provide chapter lists (newest first), chapter pages, search, discover sections, and a Cloudflare
-bypass: 403/503 raises `CloudflareError` so the app can open its bypass web view, and every source exposes the
-same manual entry under **Settings > Extensions > <name> > "Open <name> to pass the check"**. Each source also
-keeps its own copy of the bypass cookies in application state, so requests still carry the clearance when the
-app's cookie store drops it. WebtoonXYZ additionally tries to solve the challenge by itself first
-(`src/WebtoonXYZ/bypassWebView.ts`): it opens the challenged page in `Application.executeInWebView` with its own
-inject, stores the `cf_clearance` cookie it gets back, replays the request once, and only raises the prompt when
-that fails. The app's own bypass sheet is not used there because its injected script throws on device
-(`SyntaxError: Return statements are only valid inside functions`).
+bypass: 403/503 raises `CloudflareError`, and every source exposes a Cloudflare bypass section under
+**Settings > Extensions > <name>**. HiperDex, MadaraDex, Mangahub and McReader open the site in the app's own web
+view there ("Open <name> to pass the check"); WebtoonXYZ uses a **Pass the check now** button instead, because the
+app's web view injects a script that throws on device (`SyntaxError: Return statements are only valid inside
+functions`) and never returns cookies. Each source also keeps its own copy of the bypass cookies in application
+state, so requests still carry the clearance when the app's cookie store drops it. WebtoonXYZ additionally solves
+the challenge automatically (`src/WebtoonXYZ/bypassWebView.ts`): on a 403/503 or an interstitial served with 200 it
+runs the page in `Application.executeInWebView` with its own inject, stores the `cf_clearance` it gets back, replays
+the request once, and only raises the prompt when that fails.
 
 **HiperDex** — the site was relaunched as a client-rendered SPA with no server HTML; everything is read from
 its own tRPC API (`GET /api/trpc/<procedure>` with the site's build-time `x-cfg-auth` key, superjson framing).
@@ -113,8 +114,10 @@ after the repository is refreshed.
 ## Notes and caveats
 
 - **Cloudflare.** All three 2026 sites are Cloudflare-protected. If a request returns 403/503 the extension
-  raises `CloudflareError` and the app opens a web view; completing the challenge stores the cookies.
-  WebtoonXYZ solves the challenge in its own web view first (see above) and only falls back to that prompt.
+  raises `CloudflareError`, and the clearance is normally obtained from the source's settings section.
+  WebtoonXYZ also solves the challenge in its own web view first (see above) and only falls back to that prompt.
+  A clearance is bound by Cloudflare to the User-Agent string and client IP that solved it, so it stops working
+  after an app restart, an IP change, or a couple of days; pass the check again when that happens.
 - **MadaraDex chapter images.** `cdn.madaradex.org` is guarded by the site's own Turnstile image-protection
   plugin: chapter pages expose the real URLs in `data-mdx-protected-src`, but the site only serves them once its
   JS completes a Turnstile check and sets a per-chapter `mdx_ready` cookie. `getChapterDetails` probes the first

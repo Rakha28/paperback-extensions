@@ -1464,16 +1464,28 @@ export async function verifyWebtoonXYZ(bundlePath) {
     return runtime.interceptors.map((entry) => entry.id);
   });
 
-  await checkAsync("WebtoonXYZ: settings form exposes the 0.9 Cloudflare bypass web view", async () => {
+  await checkAsync("WebtoonXYZ: settings form runs the bypass in the extension's own web view", async () => {
     const form = await ext.getSettingsForm();
     const rows = form.getSections().flatMap((section) => section.items);
-    const row = rows.find((item) => item.type === "webViewRow");
-    assert(row, "no webViewRow in the settings form; 0.9 has no Discover cloud button");
-    assertEqual(row.request.url, "https://www.webtoon.xyz/", "the web view should open the site root");
-    assertEqual(row.request.method, "GET", "the web view request method");
-    assertEqual(row.request.headers.referer, "https://www.webtoon.xyz/", "the web view must not be blocked as a hotlink");
-    const complete = runtime.Application.SelectorRegistry.selector(row.onComplete);
-    await complete([{ name: "cf_clearance", value: "harness-token", domain: ".webtoon.xyz", path: "/" }]);
+    const button = rows.find((item) => item.type === "buttonRow");
+    assert(button, "no buttonRow in the settings form; the app web view crashes on device");
+    const contexts = [];
+    runtime.Application.executeInWebView = async (context) => {
+      contexts.push(context);
+      return {
+        result: "WebtoonXYZ",
+        storage: {
+          cookies: [
+            { name: "cf_clearance", value: "harness-token", domain: ".webtoon.xyz", path: "/" },
+          ],
+        },
+      };
+    };
+    const press = runtime.Application.SelectorRegistry.selector(button.onSelect);
+    await press();
+    assertEqual(contexts.length, 1, "expected exactly one executeInWebView call");
+    assertEqual(contexts[0].source.baseUrl, "https://www.webtoon.xyz/", "the button opens the site root");
+    assert(contexts[0].source.loadImages === false, "the solve must not load images");
 
     await runtime.Application.scheduleRequest({ url: "https://www.webtoon.xyz/", method: "GET" });
     let recorded = runtime.requests.filter((entry) => entry.url === "https://www.webtoon.xyz/").pop();
@@ -1494,7 +1506,7 @@ export async function verifyWebtoonXYZ(bundlePath) {
     );
 
     ext.jar.clear();
-    return row.request.url;
+    return "cloudflareBypassButton";
   });
   // The extension tries its own web-view solve before it raises the app's bypass prompt: the
   // app's own bypass sheet injects a script that throws on device, so nothing comes back from it.

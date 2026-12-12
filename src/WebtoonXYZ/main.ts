@@ -382,16 +382,22 @@ export class WebtoonXYZExtension implements ExtensionImpl<typeof WebtoonXYZConfi
     // Cloudflare bypass
     // -----------------------------------------------------------------------
 
-    /** 0.9 entry point: Settings > Extensions > WebtoonXYZ > "Open WebtoonXYZ to pass the check". */
+    /** 0.9 entry point: Settings > Extensions > WebtoonXYZ > "Pass the check now". */
     async getSettingsForm(): Promise<Form> {
-        const userAgent = await Application.getDefaultUserAgent();
         return new WebtoonXYZSettingsForm({
             siteUrl: DOMAIN,
-            webViewUrl: () => `${DOMAIN}/`,
-            webViewHeaders: () => ({ referer: `${DOMAIN}/`, "user-agent": userAgent }),
-            webViewCookies: () => this.jar.values(),
-            storeCookies: (cookies) => this.storeBypassCookies(cookies),
+            storedCookies: () => Object.keys(this.jar.values()),
+            passCheck: () => this.passBypassCheck(),
         });
+    }
+
+    /**
+     * Settings button: run the challenged homepage in the extension's own web view. The app's
+     * WebViewRow cannot be used here - its injected script throws on device, so it never returns
+     * cookies.
+     */
+    private async passBypassCheck(): Promise<boolean> {
+        return this.solveBypassChallenge(`${DOMAIN}/`, "");
     }
 
     /** Persist the cookies the bypass web view collected and keep the extension's own copy. */

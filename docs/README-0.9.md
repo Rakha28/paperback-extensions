@@ -286,3 +286,27 @@ Harness: 260 checks (up from 258). One runtime answers every request with the ch
 clearance it returns is sent on the replay, and that the page then parses. The older 403-only run still asserts
 `cloudflareError` reaches the app when the solve yields nothing. WebtoonXYZ 3.3.3 -> 3.4.0.
 
+
+## 3.4.1 WebtoonXYZ: the bypass row is now a button (2026-12-12)
+
+The 3.4.0 form used a `WebViewRow`, i.e. the app's own bypass sheet. A device log taken 2026-12-11 while the
+extension was being used shows that sheet is the crash: right after `Initialised WebtoonXYZ` the app logs
+`Error Domain=WKErrorDomain Code=4 "A JavaScript exception occurred" ... SyntaxError: Return statements are only
+valid inside functions. ... WKJavaScriptExceptionSourceURL=https://www.webtoon.xyz/` and stops. That SourceURL is
+exactly the row's `request.url`, and no HTTP request to the site is logged, so the app's injected script breaks
+before the page is even useful. The same exception appears for `hiperdex.com` and `madaradex.org` pages in earlier
+logs; it is app-side, not extension-side, and the 0.9 app is closed source (GitHub `Paperback-iOS/app` only has the
+0.8 branches and an issue tracker), so it cannot be fixed there.
+
+The row is therefore a `ButtonRow` ("Pass the check now") that calls the extension's own
+`Application.executeInWebView` through `solveCloudflareChallenge()` from `src/WebtoonXYZ/bypassWebView.ts`. The
+extension controls the inject there, so the crash cannot happen, and the settings section reports how many bypass
+cookies are held. Automatic solving during requests is unchanged. The other four sources keep their
+`WebViewRow`: the crash only happens when that sheet is opened, and their content is fetched over HTTP once the
+cookies are held, so the row is still the place to complete a challenge by hand. For WebtoonXYZ the sheet was the
+only working entry point, so it had to move into the extension.
+
+Harness: 260 checks. The WebtoonXYZ settings check now finds the `buttonRow`, stubs `executeInWebView`, presses the
+row through its `SelectorRegistry` selector, asserts the site root opens with `loadImages: false`, then asserts the
+returned `cf_clearance` reaches later requests and survives the app cookie store being cleared. WebtoonXYZ
+3.4.0 -> 3.4.1.
