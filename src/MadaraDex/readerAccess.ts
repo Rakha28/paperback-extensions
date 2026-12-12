@@ -420,8 +420,10 @@ async function postAccess(
     headers: {
       // Exactly the header set the site's own reader sends: a form POST from the chapter
       // origin. Anything else (X-Requested-With, extra accepts) is a bot signal.
+      // The reader calls fetch() with mode "same-origin", and the origin's openresty answers
+      // 403 to any other Sec-Fetch-Mode (a "cors" POST is refused before WordPress sees it).
       "content-type": "application/x-www-form-urlencoded;charset=UTF-8",
-      "sec-fetch-mode": "cors",
+      "sec-fetch-mode": "same-origin",
       "sec-fetch-site": "same-origin",
       "sec-fetch-dest": "empty",
       accept: "*/*",

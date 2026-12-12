@@ -71,6 +71,11 @@ export class BypassCookieJar {
     return values;
   }
 
+  /** The expiry recorded for `name`, in epoch milliseconds, if the cookie carried one. */
+  expiresAt(name: string): number | undefined {
+    return this.cookies[name]?.expires;
+  }
+
   /**
    * Merge cookies the bypass web view produced, or ones a response set. An empty value is
    * how the server clears a cookie.

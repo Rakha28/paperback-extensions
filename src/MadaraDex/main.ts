@@ -366,12 +366,16 @@ export class MadaraDexExtension implements ExtensionImpl<typeof MadaraDexConfig>
     for (const [name, value] of Object.entries(this.jar.values())) {
       if (name === "" || value === "" || seen.has(name)) continue;
       seen.add(name);
-      cookies.push({ name, value, domain, path: "/" });
+      cookies.push({ name, value, domain, path: "/", expires: seedExpiry(this.jar.expiresAt(name)) });
     }
     for (const cookie of this.cookieStorage.cookies) {
       if (cookie.name === "" || cookie.value === "" || seen.has(cookie.name)) continue;
       seen.add(cookie.name);
-      cookies.push({ ...cookie, domain: cookie.domain === "" ? domain : cookie.domain });
+      cookies.push({
+        ...cookie,
+        domain: cookie.domain === "" ? domain : cookie.domain,
+        expires: seedExpiry(cookie.expires),
+      });
     }
     return cookies;
   }
@@ -571,6 +575,18 @@ export class MadaraDexExtension implements ExtensionImpl<typeof MadaraDexConfig>
       this.cookieStorage.setCookie(cookie);
     }
   }
+}
+
+/** A session cookie lifetime for seeds whose expiry was never recorded. */
+const SEED_COOKIE_LIFETIME_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * `executeInWebView` rejects a cookie without a `Date` expiry, so every seed gets one: the
+ * recorded expiry when there is a valid one, otherwise a day from now.
+ */
+function seedExpiry(expires: Date | number | string | undefined): Date {
+  const time = expires instanceof Date ? expires.getTime() : expires === undefined ? NaN : new Date(expires).getTime();
+  return Number.isFinite(time) ? new Date(time) : new Date(Date.now() + SEED_COOKIE_LIFETIME_MS);
 }
 
 export const MadaraDex = new MadaraDexExtension();
