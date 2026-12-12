@@ -614,6 +614,10 @@ async function turnstileToken(
     '  "use strict";',
     `  var CFG = ${settings};`,
     "  var finished = false;",
+    "  var started = Date.now();",
+    // Diagnostics: how far the widget got, reported in the title if the page releases its hold.
+    "  var stage = 'boot';",
+    "  function at(name) { if (!finished) stage = name; }",
     // The app reads `inject` when the page finishes loading, and a pending iframe keeps it
     // loading. One hold stays in flight (replaced if it errors early) until the widget answers.
     "  var holds = 0;",
@@ -631,10 +635,12 @@ async function turnstileToken(
     "    for (var i = 0; i < frames.length; i++) frames[i].parentNode.removeChild(frames[i]);",
     "  }",
     "  function finish(value) { if (finished) return; finished = true; document.title = value; release(); }",
+    "  function giveUp(reason) { finish('mdx-fail:' + reason + ':' + stage + ':' + (Date.now() - started) + 'ms:holds=' + holds); }",
     "  hold();",
     "  var poll = setInterval(function () {",
     "    if (!window.turnstile || !window.mdxTurnstileLoaded) return;",
     "    clearInterval(poll);",
+    "    at('script-loaded');",
     "    try {",
     "      var widget = window.turnstile.render('#mdx-widget', {",
     "        sitekey: CFG.siteKey,",
@@ -645,12 +651,18 @@ async function turnstileToken(
     "        execution: 'execute',",
     "        callback: function (token) { finish('mdx-token:' + token); },",
     "        'error-callback': function (code) { finish('mdx-fail:widget:' + code); },",
-    "        'timeout-callback': function () { finish('mdx-fail:timeout'); }",
+    "        'timeout-callback': function () { giveUp('widget-timeout'); },",
+    "        'expired-callback': function () { giveUp('expired'); },",
+    // A check that wants a tap cannot be answered in a web view nobody sees: report it now.
+    "        'before-interactive-callback': function () { giveUp('needs-interaction'); },",
+    "        'unsupported-callback': function () { giveUp('unsupported'); }",
     "      });",
+    "      at('rendered');",
     "      window.turnstile.execute(widget);",
+    "      at('executing');",
     "    } catch (error) { finish('mdx-fail:render:' + error); }",
     "  }, 250);",
-    "  setTimeout(function () { finish('mdx-fail:timeout'); }, 40000);",
+    `  setTimeout(function () { giveUp('released'); }, ${TURNSTILE_RELEASE_MS});`,
     "})();",
   ].join("\n");
 
@@ -661,6 +673,7 @@ async function turnstileToken(
     '</head><body><div id="mdx-widget"></div><script>' + script + "</script></body></html>";
 
   let execution: Awaited<ReturnType<typeof Application.executeInWebView>>;
+  const startedAt = Date.now();
   try {
     execution = await Application.executeInWebView({
       source: { html, baseUrl: chapterUrl, loadCSS: false, loadImages: false, userAgent },
@@ -669,13 +682,15 @@ async function turnstileToken(
       captureConsoleLog: true,
     });
   } catch (error) {
-    console.log(`MadaraDex reader: turnstile web view failed: ${String((error as Error)?.message ?? error)}`);
+    console.log(
+      `MadaraDex reader: turnstile web view failed after ${Date.now() - startedAt}ms: ${String((error as Error)?.message ?? error)}`,
+    );
     throw error;
   }
   const raw = execution.result;
   const title = typeof raw === "string" ? raw : "";
   console.log(
-    `MadaraDex reader: turnstile finished as "${title.slice(0, 80)}"` +
+    `MadaraDex reader: turnstile finished after ${Date.now() - startedAt}ms as "${title.slice(0, 120)}"` +
       (typeof raw === "string" ? "" : ` (inject gave ${raw === null ? "null" : typeof raw})`),
   );
   if (!title.startsWith("mdx-token:")) {
@@ -693,6 +708,12 @@ async function turnstileToken(
  */
 const TURNSTILE_HOLD_URL = "https://10.255.255.1/mdx-hold";
 const TURNSTILE_HOLD_LIMIT = 400;
+/**
+ * 3.4.10 log: the app abandons a page that is still loading ("Loading webpage exceeded the
+ * timeout") before Turnstile answered. The page gives up its hold after this long and reports the
+ * stage the widget reached, so the log shows what happened instead of the app's timeout.
+ */
+const TURNSTILE_RELEASE_MS = 12000;
 
 /** Embed a value as a script literal without letting it close the script tag. */
 function jsLiteral(value: unknown): string {
