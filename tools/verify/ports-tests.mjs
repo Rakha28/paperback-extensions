@@ -1179,6 +1179,69 @@ export async function verifyMadaraDex(bundlePath) {
           return bytes.length;
         });
 
+        await checkAsync("MadaraDex: a refused client falls back to the exchange from the site origin", async () => {
+          // The live origin answers 403 `openresty` to the app's HTTP client, so the test refuses
+          // every direct POST and lets only the web view answer.
+          const guard = {
+            name: "madaradex-origin-refuses-client",
+            match: (request) => request.method === "POST" && /mdx-reader-access|admin-ajax\.php/.test(String(request.url)),
+            status: 403,
+            headers: { "content-type": "text/html" },
+            body: "<html><head><title>403 Forbidden</title></head><body><center><h1>403 Forbidden</h1></center><hr><center>openresty</center></body></html>",
+          };
+          fixture.handlers.unshift(guard);
+          const stub = runtime.Application.executeInWebView;
+          const exchanges = [];
+          const grantBody = {
+            grant: "6.harness-grant-id",
+            scheme: 6,
+            serverTime: 1700000000,
+            expiresAt: 1900000000,
+            pages: [
+              ["https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/0001.webp", "ticket-1"],
+              ["https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/0002.webp", "ticket-2"],
+            ],
+            cipher: { revision: "r7", revisionProof: "proof-r7", tickets: ["ct-1", "ct-2"] },
+          };
+          runtime.Application.executeInWebView = async (context) => {
+            const html = String(context.source.html ?? "");
+            const inject = String(context.inject ?? "");
+            if (html.indexOf("MadaraDex entropy") !== -1) return { result: "ef".repeat(32), storage: { cookies: [] } };
+            if (inject.indexOf("XMLHttpRequest") !== -1) {
+              exchanges.push({ baseUrl: context.source.baseUrl, inject, loadImages: context.source.loadImages });
+              const isGrant = inject.indexOf("reader_step=grant") !== -1;
+              const payload = isGrant
+                ? { success: true, data: grantBody }
+                : { success: true, data: { turnstileRequired: true, challenge: "harness-reader-challenge", scheme: "6" } };
+              return {
+                result: JSON.stringify({ status: 200, contentType: "application/json", body: JSON.stringify(payload) }),
+                storage: { cookies: [] },
+              };
+            }
+            return { result: "mdx-token:harness-reader-token", storage: { cookies: [] } };
+          };
+          let fallenBack = null;
+          try {
+            fallenBack = await ext.getChapterDetails({ ...chapters[0], chapterId: "chapter131" });
+          } finally {
+            runtime.Application.executeInWebView = stub;
+            fixture.handlers.shift();
+            for (const cookie of ext.cookieStorage.cookies) ext.cookieStorage.deleteCookie(cookie);
+            ext.jar.clear();
+          }
+          assert(fallenBack, "the fallback chapter produced no pages");
+          assertEqual(fallenBack.pages.length, 2, "two pages through the web view exchange");
+          assertEqual(JSON.stringify(fallenBack.pages), JSON.stringify(MADARADEX_PAGES), "the same cipher URLs");
+          assertEqual(exchanges.length, 2, "the challenge and the grant both go through the web view");
+          assertEqual(exchanges[0].baseUrl.indexOf("https://madaradex.org/"), 0, "the page must run on the site origin");
+          assertEqual(exchanges[0].loadImages, false, "the exchange page must not load images");
+          assertIncludes(exchanges[0].inject, "XMLHttpRequest", "the exchange must be an XHR from the page");
+          assertIncludes(exchanges[0].inject, "chapter_claim=harness-reader-claim", "the form must carry the claim");
+          assertIncludes(exchanges[0].inject, "reader_step=challenge", "the first step is the challenge");
+          assertIncludes(exchanges[1].inject, "reader_step=grant", "the second step is the grant");
+          return exchanges.length;
+        });
+
         await checkAsync("MadaraDex: a failed Turnstile check stops the read with a clear message", async () => {
           const failing = runtime.Application.executeInWebView;
           runtime.Application.executeInWebView = async (context) => {

@@ -443,50 +443,39 @@ function describeRefusal(stage: string, answer: AccessAnswer): string {
   return `MadaraDex reader: ${stage} answered HTTP ${answer.status} (${answer.contentType || "no content-type"}${cf ? ", Cloudflare challenge" : ""}): ${flat || "empty body"}`;
 }
 
-/**
- * The origin refuses the exchange when it comes from the app's HTTP client (openresty answers
- * 403 `text/html`), so the same form is posted from a page on the chapter's origin instead. The
- * hidden iframe holds the load event until the fetch settles, so `inject` reads a finished result.
- */
-function webViewAccessPage(refreshUrl: string, fields: ReadonlyArray<readonly [string, string]>): string {
-  const script = [
-    "(function () {",
-    '  "use strict";',
-    "  var finished = false;",
-    "  function finish(value) {",
-    "    if (finished) return;",
-    "    finished = true;",
-    "    window.__mdxAccess = value;",
-    "    var hold = document.getElementById('mdx-hold');",
-    "    if (hold && hold.parentNode) hold.parentNode.removeChild(hold);",
-    "  }",
-    `  fetch(${jsLiteral(refreshUrl)}, {`,
-    "    method: 'POST',",
-    "    credentials: 'include',",
-    "    mode: 'same-origin',",
-    "    headers: {",
-    "      'content-type': 'application/x-www-form-urlencoded; charset=UTF-8',",
-    "      'x-requested-with': 'XMLHttpRequest',",
-    "      'accept': 'application/json, text/plain, */*',",
-    "    },",
-    `    body: ${jsLiteral(formEncode(fields))},`,
-    "  }).then(function (response) {",
-    "    return response.text().then(function (text) {",
-    "      finish({ status: response.status, contentType: response.headers.get('content-type') || '', body: text });",
-    "    });",
-    "  }).catch(function (error) {",
-    "    finish({ status: 0, contentType: '', body: String(error) });",
-    "  });",
-    "  setTimeout(function () { finish({ status: 0, contentType: '', body: 'timeout' }); }, 20000);",
-    "})();",
-  ].join("\n");
+/** The document the web view loads before the exchange runs from its origin. */
+function webViewAccessPage(): string {
   return (
-    '<!doctype html><html><head><meta charset="utf-8"><title>MadaraDex reader</title></head><body>' +
-    '<iframe id="mdx-hold" src="https://10.255.255.1/mdx-hold" style="display:none"></iframe>' +
-    "<script>" +
-    script +
-    "</script></body></html>"
+    '<!doctype html><html><head><meta charset="utf-8"><title>MadaraDex reader</title></head>' +
+    "<body><p>Unlocking the chapter…</p></body></html>"
   );
+}
+
+/**
+ * A synchronous XHR as the injected script: the web view's JavaScript thread blocks until the
+ * origin answers, so whatever `inject` returns already holds the finished exchange. An async
+ * `fetch` would be reported before it settled and the app would read `null`.
+ */
+function accessInjectScript(refreshUrl: string, fields: ReadonlyArray<readonly [string, string]>): string {
+  return [
+    "(function () {",
+    "  try {",
+    "    var xhr = new XMLHttpRequest();",
+    `    xhr.open('POST', ${jsLiteral(refreshUrl)}, false);`,
+    "    xhr.setRequestHeader('content-type', 'application/x-www-form-urlencoded; charset=UTF-8');",
+    "    xhr.setRequestHeader('x-requested-with', 'XMLHttpRequest');",
+    "    xhr.setRequestHeader('accept', 'application/json, text/plain, */*');",
+    `    xhr.send(${jsLiteral(formEncode(fields))});`,
+    "    return JSON.stringify({",
+    "      status: xhr.status,",
+    "      contentType: xhr.getResponseHeader('content-type') || '',",
+    "      body: xhr.responseText,",
+    "    });",
+    "  } catch (error) {",
+    "    return JSON.stringify({ status: 0, contentType: '', body: 'web view exchange failed: ' + String(error) });",
+    "  }",
+    "})()",
+  ].join("\n");
 }
 
 async function postAccessViaWebView(
@@ -499,13 +488,13 @@ async function postAccessViaWebView(
   try {
     execution = await Application.executeInWebView({
       source: {
-        html: webViewAccessPage(config.refreshUrl, fields),
+        html: webViewAccessPage(),
         baseUrl: chapterUrl,
         loadCSS: false,
         loadImages: false,
         userAgent,
       },
-      inject: "JSON.stringify(window.__mdxAccess || null)",
+      inject: accessInjectScript(config.refreshUrl, fields),
       storage: { cookies: [] },
       captureConsoleLog: true,
     });

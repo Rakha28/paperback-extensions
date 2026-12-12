@@ -391,3 +391,16 @@ needed. Both steps (challenge and grant) then use that transport for the rest of
 
 Logs: `the origin refused the HTTP client, retrying through the app web view`, `the web view exchange was accepted`,
 and the same `challenge answered HTTP ...` lines for the fallback. Version: MadaraDex 3.4.3 -> 3.4.4.
+
+## 3.4.5 MadaraDex: the web-view exchange reports a finished answer (2026-12-13)
+
+The 3.4.4 device log showed the fallback starting and then reading nothing:
+`challenge (web view) answered HTTP 0 (no content-type): empty body`. The page posted with an async `fetch` and
+the app read `inject` when the document finished loading, which is before the fetch settled, so
+`window.__mdxAccess` was still unset and the inject expression returned `null`.
+
+The page no longer posts anything. `inject` now runs the exchange itself as a **synchronous XHR** — the web view's
+JavaScript thread blocks until the origin answers, so the string `inject` returns already holds
+`{status, contentType, body}`. The hidden-iframe load hold and the 20 s timeout are gone, so the fallback also lost
+its two moving parts. Harness: a new check refuses every direct POST with the origin's `403 openresty` page and
+asserts the challenge and the grant both travel through the web view's XHR (261 checks). Version: MadaraDex 3.4.4 -> 3.4.5.
