@@ -15,6 +15,7 @@
 //        page 2 = the older chapters (50..1) that the capture does not contain,
 //        page 3+ = 404 (the theme contract: 404 means "no more pages").
 
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -61,14 +62,21 @@ function fixtures() {
   });
   const page2 = '<div class="listing-chapters_wrap"><ul class="main version-chap">' + older.join("\n") + "</ul></div>";
 
-  const chapterHtml = loadFixture("madaradex_chapter.html");
+  // 2026-12 reader chapter page: it no longer lists image URLs. It carries the reader
+  // config and one chapter claim; the page list only comes from the signed exchange.
+  const readerConfig =
+    '<script>var mdxImageProtection = {"refreshUrl":"' + DOMAIN + '/wp-admin/admin-ajax.php","audience":"cdn.madaradex.org","turnstileRequired":"1","siteKey":"' +
+    READER_SITE_KEY + '","action":"mdx_image_access","configured":"1","scheme":"6","imagePrefix":"https://cdn.madaradex.org"};</script>';
+  const chapterHtml =
+    '<!doctype html><html><head><meta charset="utf-8"><title>Wireless Onahole - Chapter 129</title>' +
+    readerConfig +
+    '</head><body><div class="reading-content"><div class="page-break">' +
+    '<img id="image-0" class="wp-manga-chapter-img" data-mdx-chapter-claim="' + READER_CLAIM + '" alt="Page 1">' +
+    "</div></div></body></html>";
   cache = {
     home: loadFixture("madaradex_home.html"),
     detail: detailHtml,
     chapter: chapterHtml,
-    // Same chapter page, but every image sits behind the Turnstile gate (mdx-gated/...),
-    // so getChapterDetails has to run the site's image-authorization flow.
-    gatedChapter: chapterHtml.replace(/manga_6883c2688d44f\/chapter-1\//g, "manga_6883c2688d44f/mdx-gated/"),
     all: loadFixture("madaradex_all.html"),
     search: loadFixture("madaradex_search.html"),
     page1,
@@ -80,6 +88,39 @@ function fixtures() {
 
 function pathOf(url) {
   return new URL(url).pathname;
+}
+
+export const READER_SITE_KEY = "0x4AAAAAAGNLR_CpM-A7cc8i";
+export const READER_CLAIM = "harness-reader-claim";
+export const READER_TOKEN = "harness-reader-token";
+/** The signed pages the reader grants (paths as the site returns them). */
+export const READER_PAGES = [
+  ["https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/0001.webp", "ticket-1"],
+  ["https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/0002.webp", "ticket-2"],
+];
+const READER_KEY = Buffer.alloc(32, 7);
+const READER_IV = Buffer.from("00112233445566778899aabb", "hex");
+const READER_IMAGE = Buffer.from("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==", "base64");
+
+/** iv(12) || AES-256-GCM(image) + tag: the shape the reader serves. */
+function encryptReaderImage() {
+  const cipher = crypto.createCipheriv("aes-256-gcm", READER_KEY, READER_IV);
+  const body = Buffer.concat([cipher.update(READER_IMAGE), cipher.final()]);
+  return Buffer.concat([READER_IV, body, cipher.getAuthTag()]);
+}
+
+function fromBase64Url(value) {
+  return Buffer.from(String(value).replace(/-/g, "+").replace(/_/g, "/"), "base64");
+}
+
+/** Verify an ECDSA P-256 / SHA-256 DER signature against a DER SPKI public key. */
+export function verifyReaderSignature(publicKey, message, signature) {
+  try {
+    const key = crypto.createPublicKey({ key: fromBase64Url(publicKey), format: "der", type: "spki" });
+    return crypto.verify("sha256", Buffer.from(String(message), "utf8"), { key, dsaEncoding: "der" }, fromBase64Url(signature));
+  } catch {
+    return false;
+  }
 }
 
 /** Case-insensitive header lookup (the app may send lower- or upper-case names). */
@@ -98,7 +139,7 @@ function pageOf(url) {
 }
 
 export function createMadaraDexHandlers() {
-  const state = { ajaxPages: [], requests: [], legacyRequests: [], fallbackRequests: [], imageAuth: [] };
+  const state = { ajaxPages: [], requests: [], legacyRequests: [], fallbackRequests: [], reader: { challenge: [], grant: [], key: [] } };
 
   const record = (req) => {
     state.requests.push({ method: req.method, url: req.url, body: req.body });
@@ -128,31 +169,59 @@ export function createMadaraDexHandlers() {
       },
     },
     {
-      name: "madaradex-image-auth-challenge",
-      // First POST of the site's image plugin: no Turnstile token yet -> 403 + challenge.
+      name: "madaradex-reader-challenge",
+      // Step 1 of the reader exchange: claim + public key -> challenge (Turnstile required).
       match: (req) =>
         req.method === "POST" &&
         pathOf(req.url) === "/wp-admin/admin-ajax.php" &&
-        String(req.body ?? "").indexOf("cf-turnstile-response=harness-turnstile-token") === -1,
+        String(req.body ?? "").indexOf("reader_step=challenge") !== -1,
       headers: { "Content-Type": "application/json" },
-      status: 403,
       body: (req) => {
-        state.imageAuth.push({ body: String(req.body ?? ""), referer: headerOf(req.headers, "referer"), status: 403 });
-        return JSON.stringify({ success: false, data: { verificationRequired: true, challenge: "harness-turnstile-challenge" } });
+        state.reader.challenge.push({ body: String(req.body ?? ""), referer: headerOf(req.headers, "referer") });
+        return JSON.stringify({
+          success: true,
+          data: { turnstileRequired: true, challenge: "harness-reader-challenge", scheme: "6" },
+        });
       },
     },
     {
-      name: "madaradex-image-auth-grant",
-      // Second POST (from the web view): valid token -> success + the mdx_ready grant.
+      name: "madaradex-reader-grant",
+      // Step 2: the signed challenge (+ the Turnstile token) -> grant, pages and cipher data.
       match: (req) =>
         req.method === "POST" &&
         pathOf(req.url) === "/wp-admin/admin-ajax.php" &&
-        String(req.body ?? "").indexOf("cf-turnstile-response=harness-turnstile-token") !== -1,
+        String(req.body ?? "").indexOf("reader_step=grant") !== -1,
       headers: { "Content-Type": "application/json" },
-      cookies: [{ name: "mdx_ready", value: "6.4242424242", domain: ".madaradex.org", path: "/" }],
       body: (req) => {
-        state.imageAuth.push({ body: String(req.body ?? ""), referer: headerOf(req.headers, "referer"), status: 200 });
-        return JSON.stringify({ success: true, data: { scheme: "6", expiresAt: 1900000000 } });
+        const form = new URLSearchParams(String(req.body ?? ""));
+        const referer = headerOf(req.headers, "referer") || DOMAIN + "/";
+        const message = [
+          "reader-document-challenge-v1",
+          new URL(referer).origin,
+          form.get("chapter_claim") ?? "",
+          form.get("chapter_challenge") ?? "",
+        ].join("|");
+        const valid =
+          verifyReaderSignature(form.get("reader_public_key"), message, form.get("reader_signature")) &&
+          form.get("cf-turnstile-response") === READER_TOKEN;
+        state.reader.grant.push({ valid, token: form.get("cf-turnstile-response") ?? "", referer });
+        if (!valid) {
+          return JSON.stringify({
+            success: false,
+            data: { verificationRequired: true, challenge: "harness-reader-challenge", retryChallenge: false },
+          });
+        }
+        return JSON.stringify({
+          success: true,
+          data: {
+            grant: "6.harness-grant-id",
+            scheme: 6,
+            serverTime: 1700000000,
+            expiresAt: 1900000000,
+            pages: READER_PAGES,
+            cipher: { revision: "r7", revisionProof: "proof-r7", tickets: ["ct-1", "ct-2"] },
+          },
+        });
       },
     },
     {
@@ -161,7 +230,7 @@ export function createMadaraDexHandlers() {
       headers: { "Content-Type": "text/html" },
       body: (req) => {
         record(req);
-        return /\/chapter-gated\/?$/.test(pathOf(req.url)) ? fixtures().gatedChapter : fixtures().chapter;
+        return fixtures().chapter;
       },
     },
     {
@@ -324,15 +393,30 @@ export function createMadaraDexHandlers() {
       body: () => "",
     },
     {
-      name: "madaradex-cdn-gated",
-      // The mdx-gated images only render once the image-auth flow granted mdx_ready.
+      name: "madaradex-reader-page-key",
+      // Reader step 3: a signed proof for one page -> its AES key (POST, empty body).
       match: (req) =>
+        req.method === "POST" &&
         req.url.indexOf("https://cdn.madaradex.org/") === 0 &&
-        req.url.indexOf("/mdx-gated/") !== -1 &&
-        headerOf(req.headers, "cookie").indexOf("mdx_ready=6.4242424242") === -1,
-      headers: { "Content-Type": "text/html" },
-      status: 403,
-      body: () => "<html><head><title>Attention Required! | Cloudflare</title></head><body>cf-chl-bypass</body></html>",
+        req.url.indexOf("/mdx-reader-cipher/v1/") === -1,
+      headers: { "Content-Type": "text/plain" },
+      body: (req) => {
+        state.reader.key.push({
+          proof: headerOf(req.headers, "x-mdx-reader-proof"),
+          grant: headerOf(req.headers, "x-mdx-reader-grant"),
+          asset: headerOf(req.headers, "x-mdx-cipher-asset"),
+          revision: headerOf(req.headers, "x-mdx-cipher-revision"),
+          referer: headerOf(req.headers, "referer"),
+        });
+        return READER_KEY.toString("base64");
+      },
+    },
+    {
+      name: "madaradex-reader-cipher-page",
+      // Reader step 4: the encrypted page body (iv || GCM ciphertext + tag).
+      match: (req) => req.method === "GET" && req.url.indexOf("/mdx-reader-cipher/v1/") !== -1,
+      headers: { "Content-Type": "image/webp" },
+      body: () => encryptReaderImage(),
     },
     {
       name: "madaradex-cdn-blocked",

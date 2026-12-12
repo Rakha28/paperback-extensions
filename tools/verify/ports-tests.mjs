@@ -38,22 +38,10 @@ import {
 // Expected values, typed from the captured fixtures / recon (independent of src/).
 // ---------------------------------------------------------------------------
 
-// .recon/live/madaradex_chapter.html: div.reading-content div.page-break img[data-mdx-protected-src]
+// The 2026-12 reader serves pages only through its signed cipher endpoint.
 const MADARADEX_PAGES = [
-  "https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/0.webp",
-  "https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/1.webp",
-  "https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/2.webp",
-  "https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/3.webp",
-  "https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/4.webp",
-  "https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/5.webp",
-  "https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/6.webp",
-  "https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/7.webp",
-  "https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/8.webp",
-  "https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/9.webp",
-  "https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/10.webp",
-  "https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/11.webp",
-  "https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/12.webp",
-  "https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/13.webp",
+  "https://cdn.madaradex.org/mdx-reader-cipher/v1/manga_6883c2688d44f/chapter-1/0001.webp?mdx_asset=r7.ct-1",
+  "https://cdn.madaradex.org/mdx-reader-cipher/v1/manga_6883c2688d44f/chapter-1/0002.webp?mdx_asset=r7.ct-2",
 ];
 
 // .recon/live/madaradex_detail.html: [data-term-group='genres'] a.mdxr-detail-term
@@ -486,16 +474,27 @@ export async function verifyHiperDex(bundlePath) {
     return recorded[0].headers.referer;
   });
 
-  await checkAsync("HiperDex: settings form exposes the 0.9 Cloudflare bypass web view", async () => {
+  await checkAsync("HiperDex: settings form runs the bypass in the extension's own web view", async () => {
     const form = await ext.getSettingsForm();
     const rows = form.getSections().flatMap((section) => section.items);
-    const row = rows.find((item) => item.type === "webViewRow");
-    assert(row, "no webViewRow in the settings form; 0.9 has no Discover cloud button");
-    assertEqual(row.request.url, "https://hiperdex.com/", "the web view should open the site root");
-    assertEqual(row.request.method, "GET", "the web view request method");
-    assertEqual(row.request.headers.referer, "https://hiperdex.com/", "the web view must not be blocked as a hotlink");
-    const complete = runtime.Application.SelectorRegistry.selector(row.onComplete);
-    await complete([{ name: "cf_clearance", value: "harness-token", domain: "hiperdex.com", path: "/" }]);
+    const button = rows.find((item) => item.type === "buttonRow");
+    assert(button, "no buttonRow in the settings form; the app web view crashes on device");
+    const contexts = [];
+    runtime.Application.executeInWebView = async (context) => {
+      contexts.push(context);
+      return {
+        result: "HiperDex",
+        storage: {
+          cookies: [{ name: "cf_clearance", value: "harness-token", domain: "hiperdex.com", path: "/" }],
+        },
+      };
+    };
+    const press = runtime.Application.SelectorRegistry.selector(button.onSelect);
+    await press();
+    assertEqual(contexts.length, 1, "expected exactly one executeInWebView call");
+    assertEqual(contexts[0].source.baseUrl, "https://hiperdex.com/", "the button opens the site root");
+    assert(contexts[0].source.loadImages === false, "the solve must not load images");
+    assert(contexts[0].inject.indexOf("document.title") !== -1, "the inject must report the page title");
     await runtime.Application.scheduleRequest({ url: "https://hiperdex.com/", method: "GET" });
     const homeRequests = runtime.requests.filter((entry) => entry.url === "https://hiperdex.com/");
     const last = homeRequests[homeRequests.length - 1];
@@ -505,7 +504,7 @@ export async function verifyHiperDex(bundlePath) {
       "cookies from the bypass web view must reach later requests, got: " + cookieHeader,
     );
     for (const cookie of ext.cookieStorage.cookies) ext.cookieStorage.deleteCookie(cookie);
-    return row.request.url;
+    return button.id;
   });
 
   const details = await checkAsync("HiperDex: getMangaDetails('solo-leveling')", async () => {
@@ -876,18 +875,29 @@ export async function verifyMadaraDex(bundlePath) {
     return recorded[0].headers.referer;
   });
 
-  await checkAsync("MadaraDex: settings form exposes the 0.9 Cloudflare bypass web view", async () => {
+  await checkAsync("MadaraDex: settings form runs the bypass in the extension's own web view", async () => {
     const form = await ext.getSettingsForm();
     const rows = form.getSections().flatMap((section) => section.items);
-    const row = rows.find((item) => item.type === "webViewRow");
-    assert(row, "no webViewRow in the settings form; 0.9 has no Discover cloud button");
+    const button = rows.find((item) => item.type === "buttonRow");
+    assert(button, "no buttonRow in the settings form; the app web view crashes on device");
+    const contexts = [];
+    runtime.Application.executeInWebView = async (context) => {
+      contexts.push(context);
+      return {
+        result: "MadaraDex",
+        storage: {
+          cookies: [{ name: "mdx_ready", value: "6.1234567890", domain: ".madaradex.org", path: "/" }],
+        },
+      };
+    };
+    const press = runtime.Application.SelectorRegistry.selector(button.onSelect);
+    await press();
+    assertEqual(contexts.length, 1, "expected exactly one executeInWebView call");
     assertEqual(
-      row.request.url,
+      contexts[0].source.baseUrl,
       "https://madaradex.org/",
       "with no chapter read yet the web view opens the site root",
     );
-    const complete = runtime.Application.SelectorRegistry.selector(row.onComplete);
-    await complete([{ name: "mdx_ready", value: "6.1234567890", domain: ".madaradex.org", path: "/" }]);
     await runtime.Application.scheduleRequest({
       url: "https://cdn.madaradex.org/manga_test/chapter-1/0.webp",
       method: "GET",
@@ -900,7 +910,8 @@ export async function verifyMadaraDex(bundlePath) {
       "the grant stored from the web view must reach the CDN, got: " + cookieHeader,
     );
     for (const cookie of ext.cookieStorage.cookies) ext.cookieStorage.deleteCookie(cookie);
-    return row.request.url;
+    ext.jar.clear();
+    return button.id;
   });
 
   await checkAsync("MadaraDex: CDN requests carry the stored image-verification cookie", async () => {
@@ -1074,14 +1085,36 @@ export async function verifyMadaraDex(bundlePath) {
         });
       }
 
-      const chapterDetails = await checkAsync("MadaraDex: getChapterDetails(newest chapter)", async () =>
-        ext.getChapterDetails(chapters[0]),
-      );
+      // The reader asks the web view for entropy and for the Turnstile token, so the stub
+      // answers both and records what the extension built.
+      const originalWebView = runtime.Application.executeInWebView;
+      const webViews = [];
+      runtime.Application.executeInWebView = async (context) => {
+        webViews.push(context);
+        const html = String(context.source.html ?? "");
+        if (html.indexOf("MadaraDex entropy") !== -1) {
+          return { result: "ab".repeat(32), storage: { cookies: [] } };
+        }
+        return { result: "mdx-token:harness-reader-token", storage: { cookies: [] } };
+      };
+
+      let chapterDetails = null;
+      try {
+        chapterDetails = await checkAsync("MadaraDex: getChapterDetails(newest chapter)", async () =>
+          ext.getChapterDetails(chapters[0]),
+        );
+      } finally {
+        runtime.Application.executeInWebView = originalWebView;
+      }
+
       if (chapterDetails) {
-        check("MadaraDex: chapter pages are data-mdx-protected-src in document order", () => {
-          assertEqual(chapterDetails.pages.length, 14, "14 protected page images on the captured chapter page");
+        check("MadaraDex: the reader returns its signed cipher page URLs", () => {
+          assertEqual(chapterDetails.pages.length, 2, "two reader pages on the signed chapter");
           assertEqual(JSON.stringify(chapterDetails.pages), JSON.stringify(MADARADEX_PAGES), "page URLs and order");
-          for (const page of chapterDetails.pages) assert(isAbsoluteHttpUrl(page), "page must be absolute: " + page);
+          for (const page of chapterDetails.pages) {
+            assert(isAbsoluteHttpUrl(page), "page must be absolute: " + page);
+            assertIncludes(page, "/mdx-reader-cipher/v1/", "pages must go through the cipher endpoint");
+          }
           return chapterDetails.pages.length;
         });
 
@@ -1097,110 +1130,74 @@ export async function verifyMadaraDex(bundlePath) {
           return request.url;
         });
 
-        await checkAsync("MadaraDex: a stored grant still re-probes the per-chapter image check", async () => {
-          await ext.cloudflareBypassCompleted(
-            { url: "https://madaradex.org/", method: "GET" },
-            [
-              {
-                name: "mdx_ready",
-                value: "6.1111111111",
-                domain: ".madaradex.org",
-                path: "/",
-                expires: new Date(Date.now() + 3600 * 1000),
-              },
-            ],
-            {},
-          );
-          const cdn = (request) => request.url.indexOf("https://cdn.madaradex.org/") === 0;
-          const before = runtime.requests.filter(cdn).length;
-          await ext.getChapterDetails(chapters[0]);
-          const after = runtime.requests.filter(cdn).length;
-          assert(
-            after > before,
-            "a stored mdx_ready must not skip the first-page probe: the site grants images per chapter",
-          );
-          for (const cookie of ext.cookieStorage.cookies) ext.cookieStorage.deleteCookie(cookie);
-          return after - before;
+        check("MadaraDex: the reader exchange is signed and bound to the chapter", () => {
+          const challenge = fixture.state.reader.challenge.at(-1);
+          assert(challenge, "the claim challenge POST was never made");
+          assertIncludes(challenge.body, "chapter_claim=harness-reader-claim", "the challenge must carry the page claim");
+          assertIncludes(challenge.body, "reader_public_key=", "the challenge must carry the signing key");
+          assertIncludes(challenge.body, "reader_step=challenge", "the challenge step must be explicit");
+          assertIncludes(challenge.referer, "/title/wireless-onahole/chapter129/", "the challenge must come from the chapter page");
+
+          const grant = fixture.state.reader.grant.at(-1);
+          assert(grant, "the signed grant POST was never made");
+          assert(grant.valid, "the fixture rejected the extension's signature: " + JSON.stringify(grant));
+          assertEqual(grant.token, "harness-reader-token", "the grant must carry the Turnstile token");
+
+          const turnstile = webViews.filter((context) => String(context.source.html).indexOf("MadaraDex entropy") === -1);
+          assertEqual(turnstile.length, 1, "expected exactly one Turnstile web view");
+          assertEqual(turnstile[0].inject, "document.title", "inject must be an expression (a top-level return is a SyntaxError)");
+          const html = String(turnstile[0].source.html);
+          assertIncludes(html, "0x4AAAAAAGNLR_CpM-A7cc8i", "the page must render the site's Turnstile widget");
+          assertIncludes(html, '"cData":"', "the widget must bind a client-data hash");
+          return grant.token;
         });
 
-        await checkAsync("MadaraDex: a gated chapter is unlocked by the site's image-auth flow", async () => {
-          const original = runtime.Application.executeInWebView;
-          let captured = null;
-          runtime.Application.executeInWebView = async (context) => {
-            captured = context;
-            // Stand-in for the page we build: it POSTs the form with the token it minted.
-            const form = new URLSearchParams();
-            form.set("action", "mdx_image_auth_refresh");
-            form.set("chapter_claim", "harness-claim");
-            form.set("chapter_challenge", "harness-turnstile-challenge");
-            form.set("cf-turnstile-response", "harness-turnstile-token");
-            form.set("manual_verification", "0");
-            const [response] = await runtime.Application.scheduleRequest({
-              url: "https://madaradex.org/wp-admin/admin-ajax.php",
-              method: "POST",
-              headers: { "content-type": "application/x-www-form-urlencoded; charset=UTF-8" },
-              body: form.toString(),
-            });
-            return {
-              result: response.status === 200 ? "mdx:ok:authorized" : "mdx:fail:auth-" + response.status,
-              storage: { cookies: response.cookies },
-            };
-          };
+        await checkAsync("MadaraDex: a page key is signed and the cipher bytes decrypt to the image", async () => {
+          const [, data] = await runtime.Application.scheduleRequest({ url: chapterDetails.pages[0], method: "GET" });
+          const bytes = new Uint8Array(data);
+          assertEqual(bytes.length, 34, "decrypted image length");
+          assertEqual(String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]), "RIFF", "the page must decrypt to the image");
 
-          let gated = null;
-          try {
-            gated = await ext.getChapterDetails({ ...chapters[0], chapterId: "chapter-gated" });
-          } finally {
-            runtime.Application.executeInWebView = original;
-          }
+          const key = fixture.state.reader.key.at(-1);
+          assert(key, "the page key request was never made");
+          assertEqual(key.grant, "6.harness-grant-id", "the key request must carry the grant");
+          assertEqual(key.asset, "r7.ct-1", "the key request must carry the per-page asset");
+          assertEqual(key.revision, "proof-r7", "the key request must carry the revision proof");
+          assertEqual(key.proof.split(".").length, 4, "the proof is <timestamp>.<nonce>.<ticket>.<signature>");
+          assertIncludes(key.referer, "/title/wireless-onahole/chapter129/", "the key request must come from the chapter page");
 
-          assertEqual(gated.pages.length, 14, "gated chapter page images");
-          assert(captured, "the extension must run the site's image-auth flow in a web view");
+          const cipherRequest = runtime.requests.filter((request) => request.url === chapterDetails.pages[0]).pop();
+          assert(cipherRequest, "the cipher page was never requested");
+          const cookieHeader = String(cipherRequest.headers.cookie ?? cipherRequest.headers.Cookie ?? "");
           assert(
-            captured.source.baseUrl.indexOf("/chapter-gated/") !== -1,
-            "the web view origin must be the chapter page, got: " + captured.source.baseUrl,
+            !/mdx_ready|cf_clearance/.test(cookieHeader),
+            "the site session must not travel to the CDN: " + JSON.stringify(cipherRequest.headers),
           );
-          assertEqual(captured.inject, "document.title", "inject must be an expression (a top-level return is a SyntaxError)");
-          const html = String(captured.source.html);
-          assert(html.indexOf("0x4AAAAAAGNLR_CpM-A7cc8i") !== -1, "the page must render the site's Turnstile widget");
-          assert(html.indexOf("mdx_image_auth_refresh") !== -1, "the page must POST the plugin's action");
-          assert(html.indexOf("harness-turnstile-challenge") !== -1, "the page must bind the token to the server-issued challenge");
-          assert(Array.isArray(captured.storage.cookies), "the web view must be seeded with the stored cookies");
-
-          const challengePost = fixture.state.imageAuth.find((entry) => entry.status === 403);
-          assert(challengePost, "the tokenless POST to /wp-admin/admin-ajax.php was never made");
-          assertIncludes(challengePost.body, "chapter_claim=", "the tokenless POST must carry the chapter claim");
-          assertEqual(
-            challengePost.referer,
-            "https://madaradex.org/title/wireless-onahole/chapter-gated/",
-            "the image-auth POST must be sent from the chapter page",
-          );
-
-          const gatedImage = runtime.requests.filter((request) => request.url.indexOf("/mdx-gated/") !== -1).pop();
-          assert(gatedImage, "the gated image was never requested");
-          const cookieHeader = String(gatedImage.headers.cookie ?? gatedImage.headers.Cookie ?? "");
-          assertIncludes(cookieHeader, "mdx_ready=6.4242424242", "the granted cookie must reach the CDN");
 
           for (const cookie of ext.cookieStorage.cookies) ext.cookieStorage.deleteCookie(cookie);
           ext.jar.clear();
-          return gated.pages.length;
+          return bytes.length;
         });
 
-        await checkAsync("MadaraDex: a failed image-auth attempt still raises the bypass prompt", async () => {
-          const original = runtime.Application.executeInWebView;
-          runtime.Application.executeInWebView = async () => ({ result: "mdx:fail:auth-403", storage: { cookies: [] } });
+        await checkAsync("MadaraDex: a failed Turnstile check stops the read with a clear message", async () => {
+          const failing = runtime.Application.executeInWebView;
+          runtime.Application.executeInWebView = async (context) => {
+            const html = String(context.source.html ?? "");
+            if (html.indexOf("MadaraDex entropy") !== -1) return { result: "cd".repeat(32), storage: { cookies: [] } };
+            return { result: "mdx-fail:timeout", storage: { cookies: [] } };
+          };
           let message = "";
           try {
-            await ext.getChapterDetails({ ...chapters[0], chapterId: "chapter-gated" });
+            await ext.getChapterDetails({ ...chapters[0], chapterId: "chapter130" });
           } catch (error) {
             message = String(error && error.message ? error.message : error);
           } finally {
-            runtime.Application.executeInWebView = original;
+            runtime.Application.executeInWebView = failing;
             for (const cookie of ext.cookieStorage.cookies) ext.cookieStorage.deleteCookie(cookie);
             ext.jar.clear();
           }
-          assert(message.indexOf("MADARADEX IMAGE CHECK") !== -1, "expected the image-check prompt, got: " + JSON.stringify(message));
-          assert(message.indexOf("Open MadaraDex to pass the check") !== -1, "the prompt must point at the settings row");
+          assertIncludes(message, "MadaraDex", "expected a MadaraDex reader error");
+          assertIncludes(message, "did not complete", "the message must name the failed check");
           return message;
         });
       }
@@ -1283,14 +1280,25 @@ export async function verifyMadaraDex(bundlePath) {
         return numericChapters[0].sourceManga.mangaId;
       });
 
-      const numericChapterDetails = await checkAsync(
-        "MadaraDex: getChapterDetails with the numeric id reads the slug chapter page",
-        async () => ext.getChapterDetails(numericChapters[0]),
-      );
+      const numericWebView = runtime.Application.executeInWebView;
+      runtime.Application.executeInWebView = async (context) => {
+        const html = String(context.source.html ?? "");
+        if (html.indexOf("MadaraDex entropy") !== -1) return { result: "ef".repeat(32), storage: { cookies: [] } };
+        return { result: "mdx-token:harness-reader-token", storage: { cookies: [] } };
+      };
+      let numericChapterDetails = null;
+      try {
+        numericChapterDetails = await checkAsync(
+          "MadaraDex: getChapterDetails with the numeric id reads the slug chapter page",
+          async () => ext.getChapterDetails(numericChapters[0]),
+        );
+      } finally {
+        runtime.Application.executeInWebView = numericWebView;
+      }
       if (numericChapterDetails) {
         check("MadaraDex: numeric-id ChapterDetails stays numeric and the pages load", () => {
           assertEqual(numericChapterDetails.mangaId, MADARADEX_POST_ID, "ChapterDetails.mangaId");
-          assertEqual(numericChapterDetails.pages.length, 14, "pages from the resolved chapter page");
+          assertEqual(numericChapterDetails.pages.length, 2, "pages from the resolved chapter page");
           const chapterRequests = runtime.requests.filter(
             (request) => request.url.indexOf("/title/" + MADARADEX_SLUG + "/chapter") !== -1,
           );
@@ -1415,6 +1423,13 @@ export async function verifyMadaraDex(bundlePath) {
       ...cdnFixture.handlers,
     ],
   });
+  // The reader flow asks the web view for its Turnstile token before any page key is
+  // requested, so a working web view is needed for the CDN 403 to surface.
+  cdnRuntime.Application.executeInWebView = async (context) => {
+    const html = String(context.source.html ?? "");
+    if (html.indexOf("MadaraDex entropy") !== -1) return { result: "ab".repeat(32), storage: { cookies: [] } };
+    return { result: "mdx-token:harness-reader-token", storage: { cookies: [] } };
+  };
   let cdnLoaded = null;
   try {
     cdnLoaded = loadExtension(bundlePath, cdnRuntime);
@@ -1426,13 +1441,16 @@ export async function verifyMadaraDex(bundlePath) {
     await checkAsync("MadaraDex: guarded CDN image 403 maps to CloudflareError", async () => {
       const loadedDetails = await cdnLoaded.extension.getMangaDetails("wireless-onahole");
       const loadedChapters = await cdnLoaded.extension.getChapters(loadedDetails);
+      const loadedChapter = await cdnLoaded.extension.getChapterDetails(loadedChapters[0]);
+      assert(loadedChapter.pages.length > 0, "the reader must still return the granted pages");
       let caught = null;
       try {
-        await cdnLoaded.extension.getChapterDetails(loadedChapters[0]);
+        // The app's image loader issues this request; the CDN answers 403 for the page key.
+        await cdnRuntime.Application.scheduleRequest({ url: loadedChapter.pages[0], method: "GET" });
       } catch (error) {
         caught = error;
       }
-      assert(caught, "expected getChapterDetails to reject when the guarded CDN returns 403");
+      assert(caught, "expected the page request to fail when the guarded CDN returns 403");
       assertEqual(caught.type, "cloudflareError", "error type");
       assert(caught.resolutionRequest && caught.resolutionRequest.url, "CloudflareError.resolutionRequest missing");
       return caught.message;

@@ -40,14 +40,13 @@ import { MadaraDexSearchForm } from "./forms";
 import { MadaraDexSettingsForm } from "./settings";
 import { solveCloudflareChallenge } from "./bypassWebView";
 import { BypassCookieJar } from "./bypassCookies";
-import { readChapterImageChallenge, requestImageChallenge, solveImageChallenge } from "./imageAuth";
+import { authorizeChapter } from "./readerAccess";
 import {
   DISCOVER_SECTIONS,
   DOMAIN,
   GENRES_STATE_KEY,
   GENRES_STATE_TTL_MS,
   HOME_CACHE_TTL_MS,
-  IMAGE_AUTH_COOKIE,
   LAST_CHAPTER_URL_STATE_KEY,
   LEGACY_MANGA_IDS_MAX,
   LEGACY_MANGA_ID_STATE_KEY,
@@ -76,8 +75,6 @@ import {
 } from "./models";
 import {
   MadaraDexInterceptor,
-  hasImageAuthCookie,
-  probeImageAccess,
   requestHtml,
   requestHtmlDocument,
   requestHtmlOrUndefined,
@@ -85,7 +82,7 @@ import {
 } from "./network";
 import {
   buildChapters,
-  parseChapterDetails,
+  parseChapterPages,
   parseChapterRows,
   parseGenres,
   parseHomeSectionItems,
@@ -342,95 +339,21 @@ export class MadaraDexExtension implements ExtensionImpl<typeof MadaraDexConfig>
 
     const url = chapterPageUrl(resolved.slug, chapterId);
     const $ = await requestHtml(url);
-    // The returned details keep the id form the app stored (numeric for old entries);
-    // the request above used the resolved slug.
-    const details = parseChapterDetails($, resolved.mangaId, chapterId, url);
 
-    // Remember the chapter page: network.ts uses it as the Referer for cdn.madaradex.org.
+    // Remember the chapter page: network.ts signs the reader's page requests against it.
     Application.setState(url, LAST_CHAPTER_URL_STATE_KEY);
-    await this.assertChapterImagesAccessible($, details.pages, url);
-    return details;
-  }
 
-  /**
-   * Make sure this chapter's images can be fetched.
-   *
-   * The CDN answers 403 until the site's image plugin granted this chapter, so when the
-   * first page is refused the extension runs the plugin's own flow: request the chapter's
-   * challenge, mint the Turnstile token inside a web view (imageAuth.ts), store the granted
-   * `mdx_ready` and probe again. Only when that still fails does the user see the bypass
-   * prompt.
-   *
-   * Probed on every chapter on purpose: the site grants image access per chapter claim, so
-   * a stored cookie does not mean this chapter is allowed.
-   */
-  private async assertChapterImagesAccessible(
-    document: CheerioAPI,
-    pages: readonly string[],
-    chapterUrl: string,
-  ): Promise<void> {
-    const firstPage = pages[0];
-    if (firstPage === undefined) return;
-
-    if ((await probeImageAccess(firstPage, chapterUrl)) !== "blocked") return;
-    if (await this.authorizeChapterImages(document, chapterUrl, firstPage)) {
-      console.log(`MadaraDex image auth: chapter images unlocked for ${chapterUrl}`);
-      return;
+    // Older chapter pages still list plain image URLs; the 2026-12 reader pages do not,
+    // so those go through the site's signed access exchange (readerAccess.ts). The pages
+    // returned there are cipher URLs that network.ts decrypts for the app's image loader.
+    const legacyPages = parseChapterPages($);
+    if (legacyPages.length > 0) {
+      return { id: chapterId, mangaId: resolved.mangaId, pages: legacyPages };
     }
 
-    const storedCookie = this.jar.has(IMAGE_AUTH_COOKIE) || hasImageAuthCookie(this.cookieStorage.cookies);
-    throw new CloudflareError(
-      { url: chapterUrl, method: "GET" },
-      storedCookie
-        ? "MADARADEX IMAGE CHECK: the site grants images per chapter, so the check that worked for an earlier chapter no longer covers this one (HTTP 403). Open Settings > Extensions > MadaraDex > \"Open MadaraDex to pass the check\", tap \"Load chapter\" on this chapter page, then come back and retry."
-        : "MADARADEX IMAGE CHECK: cdn.madaradex.org wants the site's Turnstile check before its images can load (HTTP 403). Open Settings > Extensions > MadaraDex > \"Open MadaraDex to pass the check\", tap \"Load chapter\" on this chapter page, then come back and retry.",
-    );
-  }
-
-  /**
-   * Run the site's image-authorization flow for one chapter (see imageAuth.ts).
-   *
-   * Returns whether the CDN then served the first page. Every failure is logged and turned
-   * into `false`: the caller then shows the bypass prompt, which still lets the user solve
-   * the check by hand.
-   */
-  private async authorizeChapterImages(
-    document: CheerioAPI,
-    chapterUrl: string,
-    firstPage: string,
-  ): Promise<boolean> {
-    const challenge = readChapterImageChallenge(document);
-    if (challenge === undefined) {
-      console.log(`MadaraDex image auth: no image-protection config or claim on ${chapterUrl}`);
-      return false;
-    }
-
-    const userAgent = await Application.getDefaultUserAgent();
-    try {
-      const verification = await requestImageChallenge(challenge, chapterUrl);
-      if (verification.authorized) {
-        console.log("MadaraDex image auth: the site granted access without Turnstile");
-      } else if (verification.challenge === "") {
-        console.log(`MadaraDex image auth: no challenge in the HTTP ${verification.status} answer`);
-        return false;
-      } else {
-        const result = await solveImageChallenge(
-          challenge,
-          verification.challenge,
-          chapterUrl,
-          userAgent,
-          this.bypassSeedCookies(),
-        );
-        console.log(`MadaraDex image auth: web view finished as "${result.title}" with ${result.cookies.length} cookie(s)`);
-        if (result.cookies.length > 0) this.storeBypassCookies(result.cookies);
-        if (!result.ok) return false;
-      }
-    } catch (error) {
-      console.log(`MadaraDex image auth: ${error instanceof Error ? error.message : String(error)}`);
-      return false;
-    }
-
-    return (await probeImageAccess(firstPage, chapterUrl)) === "ok";
+    const access = await authorizeChapter($, url);
+    console.log(`MadaraDex reader: ${access.pages.length} page(s) ready for ${url}`);
+    return { id: chapterId, mangaId: resolved.mangaId, pages: access.pages.map((page) => page.url) };
   }
 
   /** Cookies the extension already holds, in the shape `executeInWebView` expects. */

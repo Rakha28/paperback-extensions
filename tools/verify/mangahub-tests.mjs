@@ -29,16 +29,25 @@ export async function verifyMangahub(bundlePath) {
     return runtime.interceptors.map((entry) => entry.id);
   });
 
-  await checkAsync("Mangahub: settings form exposes the 0.9 Cloudflare bypass web view", async () => {
+  await checkAsync("Mangahub: settings form runs the bypass in the extension's own web view", async () => {
     const form = await ext.getSettingsForm();
     const rows = form.getSections().flatMap((section) => section.items);
-    const row = rows.find((item) => item.type === "webViewRow");
-    assert(row, "no webViewRow in the settings form; 0.9 has no Discover cloud button");
-    assertEqual(row.request.url, DOMAIN + "/", "the web view should open the site root");
-    assertEqual(row.request.method, "GET", "the web view request method");
-    assertEqual(row.request.headers.referer, DOMAIN + "/", "the web view must not be blocked as a hotlink");
-    const complete = runtime.Application.SelectorRegistry.selector(row.onComplete);
-    await complete([{ name: "cf_clearance", value: "harness-token", domain: "mangahub.io", path: "/" }]);
+    const button = rows.find((item) => item.type === "buttonRow");
+    assert(button, "no buttonRow in the settings form; the app web view crashes on device");
+    const contexts = [];
+    runtime.Application.executeInWebView = async (context) => {
+      contexts.push(context);
+      return {
+        result: "Mangahub",
+        storage: {
+          cookies: [{ name: "cf_clearance", value: "harness-token", domain: "mangahub.io", path: "/" }],
+        },
+      };
+    };
+    const press = runtime.Application.SelectorRegistry.selector(button.onSelect);
+    await press();
+    assertEqual(contexts.length, 1, "expected exactly one executeInWebView call");
+    assertEqual(contexts[0].source.baseUrl, DOMAIN + "/", "the button opens the site root");
 
     await runtime.Application.scheduleRequest({ url: DOMAIN + "/", method: "GET" });
     let recorded = runtime.requests.filter((entry) => entry.url === DOMAIN + "/").pop();
@@ -59,7 +68,7 @@ export async function verifyMangahub(bundlePath) {
     );
 
     ext.jar.clear();
-    return row.request.url;
+    return button.id;
   });
   await checkAsync("Mangahub: mints an access token until the site issues one", async () => {
     const before = runtime.requests.filter((request) => request.url.endsWith("/graphql")).length;

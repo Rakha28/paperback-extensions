@@ -330,3 +330,37 @@ Harness: 260 checks. Each settings test now finds the `buttonRow`, stubs `execut
 through its `SelectorRegistry` selector, asserts the site root opens with `loadImages: false`, and asserts the
 returned cookie reaches later requests (MadaraDex: the CDN). Versions: HiperDex 3.3.7 -> 3.3.8, MadaraDex 3.4.0 ->
 3.4.1, Mangahub 3.2.2 -> 3.2.3, McReader 2.2.0 -> 2.2.1, WebtoonXYZ 3.4.1 (unchanged).
+
+## 3.4.2 MadaraDex: the signed reader, page keys and AES-GCM (2026-12-13)
+
+The December 2026 site change removed `data-mdx-protected-src` and the `mdx_ready` cookie: chapter pages now carry
+`mdxImageProtection` with `scheme`, `imagePrefix` and a signed-reader config, pages have no `src`, and the CDN answers
+only through `/mdx-reader-cipher/v1/<path>?mdx_asset=<revision>.<ticket>`. `getChapterDetails` still prefers legacy
+`<img src>` when a page has one, so older chapters keep working.
+
+Otherwise `src/MadaraDex/readerAccess.ts` runs the protocol:
+
+1. `authorizeChapter` generates a P-256 key (WebCrypto; the app VM has no `Buffer`/`URLSearchParams`, so the file
+   carries its own hex/base64/DER helpers) and POSTs `reader_step=challenge` with the chapter claim and the
+   base64url DER public key.
+2. When the server asks for Turnstile, `turnstileToken` opens the chapter origin in `Application.executeInWebView`,
+   renders the widget with the submitted `cData` and reads the token from `document.title`
+   (`mdx-token:<token>`) — a top-level `return` is a SyntaxError on device.
+3. The grant POST signs `reader-document-challenge-v1|<origin>|<claim>|<challenge>`; the answer carries the page
+   paths, the cipher revision/tickets and the server time. Grants live in Application state
+   (`MadaraDex:readerGrants`, max 6), and the private key is persisted with them so a recreated JS context can
+   still decrypt.
+4. Every page request is rewritten by the interceptor to the cipher URL and signed per request:
+   `reader-cipher-key-v1|<grant>|<timestamp>.<nonce>.<ticket>` in `X-MDX-Reader-Proof`, plus the grant, asset and
+   revision headers. Site cookies are stripped from those requests on purpose.
+5. The response body is the image key (base64); `decryptReaderPage` splits `iv(12)` and AES-256-GCM-decrypts the
+   image bytes, which the app then renders.
+
+Logs: `MadaraDex reader: authorized N page(s) for <url> (expires in Ns)`, `MadaraDex reader: turnstile finished as
+"<title>"`. A failed grant surfaces the Cloudflare prompt (`MADARADEX READER: ...`) rather than an empty page.
+
+Fixture/tests: `tools/verify/madaradex-mock.mjs` now builds a reader-style chapter (claim, no `src`), verifies the
+DER signature with Node `crypto`, and serves a page key + AES-GCM cipher body; the harness checks the signed URL list,
+the challenge/grant exchange, the Turnstile web view (`inject: "document.title"`), decryption to the 34-byte RIFF
+image, the absence of `mdx_ready`/`cf_clearance` on cipher requests, a failing Turnstile message, and the CDN 403 ->
+`CloudflareError` path. Harness: 260 checks. Version: MadaraDex 3.4.1 -> 3.4.2.

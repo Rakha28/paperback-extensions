@@ -11,6 +11,7 @@ import {
 import * as cheerio from "cheerio";
 import type { CheerioAPI } from "cheerio";
 import { DOMAIN, IMAGE_AUTH_COOKIE, LAST_CHAPTER_URL_STATE_KEY } from "./models";
+import { decryptReaderPage, findReaderPage } from "./readerAccess";
 import { slugFromTitleUrl } from "./parsers";
 import { BypassCookieJar } from "./bypassCookies";
 
@@ -64,6 +65,23 @@ export class MadaraDexInterceptor extends PaperbackInterceptor {
 
   override async interceptRequest(request: Request): Promise<Request> {
     const headers: Record<string, string> = { ...(request.headers ?? {}) };
+
+    // Reader cipher requests: signed per page, same-origin, and the site session must not
+    // travel to the CDN.
+    const readerPage = findReaderPage(request.url);
+    if (readerPage !== undefined) {
+      // The cipher endpoint is the CDN: the site session (cf_clearance, mdx_ready) must not
+      // travel with the page request, only the signed headers built for it.
+      setHeader(headers, "referer", readerPage.chapterUrl);
+      setHeader(headers, "sec-fetch-mode", "same-origin");
+      setHeader(headers, "accept", IMAGE_ACCEPT);
+      delete headers.cookie;
+      delete headers.Cookie;
+      request.headers = headers;
+      request.cookies = {};
+      return request;
+    }
+
     // CDN requests must always carry the chapter Referer: the app may send an
     // empty or cross-site value that the image CDN rejects with 403.
     if (isCdnUrl(request.url) || !hasHeader(headers, "referer")) {
@@ -94,6 +112,18 @@ export class MadaraDexInterceptor extends PaperbackInterceptor {
     // Rotations (a refreshed mdx_ready, a new cf_clearance) arrive as Set-Cookie; keeping
     // them means the next chapter does not need a new bypass.
     this.jar.capture(response);
+
+    // Reader cipher page: decrypt it here so the app's image loader receives an image.
+    const readerPage = findReaderPage(request.url);
+    if (readerPage !== undefined) {
+      if (isCloudflareStatus(response.status)) {
+        throw cloudflareBypassError(`HTTP ${response.status} while reading a page`, readerPage.chapterUrl);
+      }
+      if (response.status !== 200) {
+        throw new Error(`MadaraDex reader: the cipher endpoint answered HTTP ${response.status}.`);
+      }
+      return decryptReaderPage(readerPage, data);
+    }
 
     // The CDN answers 403 when the Turnstile grant is missing or expired. Surface it
     // as a bypass prompt instead of an image that silently fails to render.
@@ -216,37 +246,3 @@ export function slugFromResolvedPage(document: HtmlDocument): string {
   return "";
 }
 
-/** How the image CDN answered an unauthenticated/authenticated image request. */
-export type ImageProbeResult = "ok" | "blocked" | "error";
-
-/**
- * Try to fetch one chapter image and report whether the CDN blocked it.
- *
- * NOTE: the CDN is guarded by the site's Turnstile image-protection plugin (Turnstile key
- * lives in the page's inline `mdxImageProtection` config). `getChapterDetails` uses this
- * probe twice: first to detect that the chapter needs the check, and again after
- * imageAuth.ts ran the site's own authorization flow in a web view. A still-blocked probe
- * after that becomes a CloudflareError, so the user can always fall back to the settings
- * bypass row.
- */
-export async function probeImageAccess(pageUrl: string, chapterPageUrl: string): Promise<ImageProbeResult> {
-  try {
-    const result = await schedule({
-      url: pageUrl,
-      method: "GET",
-      headers: { referer: chapterPageUrl, accept: IMAGE_ACCEPT },
-    });
-    return isCloudflareStatus(result.response.status) ? "blocked" : "ok";
-  } catch (error) {
-    // The interceptor turns a CDN 403 into a CloudflareError before the response
-    // reaches this probe, so treat that as "blocked" too.
-    if (error instanceof CloudflareError) return "blocked";
-    // Unreachable CDN, TLS error, ... must not stop the user from opening metadata.
-    return "error";
-  }
-}
-
-/** Whether the site's image-verification cookie is stored (set by imageAuth.ts or the bypass row). */
-export function hasImageAuthCookie(cookies: ReadonlyArray<Readonly<Cookie>>): boolean {
-  return cookies.some((cookie) => cookie.name === IMAGE_AUTH_COOKIE && cookie.value !== "");
-}

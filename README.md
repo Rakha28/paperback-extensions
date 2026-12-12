@@ -31,7 +31,7 @@ The repository root is served from the `gh-pages` branch (built bundles: `versio
 | Extension | Site | Version | Notes |
 | --- | --- | --- | --- |
 | **HiperDex** | https://hiperdex.com (also served on hiperdex.tv) | 3.3.8 | New client-rendered tRPC SPA; accepts 0.8-era chapter ids |
-| **MadaraDex** | https://madaradex.org | 3.4.1 | Custom `madaradex-reader` Madara theme; solves the site's Turnstile image check in a web view |
+| **MadaraDex** | https://madaradex.org | 3.4.2 | Custom `madaradex-reader` Madara theme; signs the site's reader protocol and decrypts chapter pages in the extension |
 | **WebtoonXYZ** | https://www.webtoon.xyz | 3.4.1 | Standard WordPress Madara theme; Cloudflare check passed from Settings in the extension's own web view |
 | **Mangahub** | https://mangahub.io | 3.2.3 | GraphQL + `enc:v1` AES-GCM chapter decryption |
 | **McReader** | https://mcreader.net | 2.2.1 | Cheerio scraping; JSON `/browse-comics/data/` grid, site filters and sorting options |
@@ -118,13 +118,15 @@ after the repository is refreshed.
   WebtoonXYZ also solves the challenge in its own web view first (see above) and only falls back to that prompt.
   A clearance is bound by Cloudflare to the User-Agent string and client IP that solved it, so it stops working
   after an app restart, an IP change, or a couple of days; pass the check again when that happens.
-- **MadaraDex chapter images.** `cdn.madaradex.org` is guarded by the site's own Turnstile image-protection
-  plugin: chapter pages expose the real URLs in `data-mdx-protected-src`, but the site only serves them once its
-  JS completes a Turnstile check and sets a per-chapter `mdx_ready` cookie. `getChapterDetails` probes the first
-  page and, on 403, runs that flow itself (`src/MadaraDex/imageAuth.ts`): it reads the plugin config and chapter
-  claim from the page, asks the server for a challenge, renders the site's Turnstile widget in the app web view
-  (origin = the chapter page) and stores the grant that comes back. The Settings row stays as the manual fallback
-  if the web view cannot solve it. Metadata, chapter lists, search and home never depend on this.
+- **MadaraDex chapter images.** Since December 2026 the site serves chapter pages with `data-mdx-reader-*`
+  markup and no usable `<img src>`; the old `mdx_ready` cookie flow is gone. `getChapterDetails` therefore
+  exchanges a signed grant (`src/MadaraDex/readerAccess.ts`): it reads the reader config and chapter claim from the
+  page, signs the document challenge with a fresh P-256 key, renders the site's Turnstile widget in the app web view
+  to mint the token, then stores the per-chapter grant. Each page is fetched from
+  `/mdx-reader-cipher/v1/...` with an `X-MDX-Reader-Proof` header signed over the page path and asset, after
+  which the returned key decrypts the AES-GCM payload. Image requests carry only those signed headers, never the
+  site session. The Settings button stays as the manual fallback; metadata, chapter lists, search and home never
+  depend on this.
 - **HiperDex domain.** The site serves the same app on `hiperdex.com` and `hiperdex.tv` today; the extension
   uses `hiperdex.com`. Change `DOMAIN` in `src/HiperDex/models.ts` if the canonical host changes.
 - **Live-site validation.** The development machine cannot reach the sites (ISP block), so the ports were
