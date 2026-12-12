@@ -310,3 +310,23 @@ Harness: 260 checks. The WebtoonXYZ settings check now finds the `buttonRow`, st
 row through its `SelectorRegistry` selector, asserts the site root opens with `loadImages: false`, then asserts the
 returned `cf_clearance` reaches later requests and survives the app cookie store being cleared. WebtoonXYZ
 3.4.0 -> 3.4.1.
+
+## 3.4.2 all five sources: the bypass entry is our own web view (2026-12-12)
+
+The WebtoonXYZ button (3.4.1) proved that `Application.executeInWebView` works on device even though the app's own
+bypass sheet throws `SyntaxError: Return statements are only valid inside functions` before it can return cookies.
+Every source now uses the same entry point: a **Pass the check now** `ButtonRow` in
+**Settings > Extensions > <name> > Cloudflare bypass**, which calls `solveCloudflareChallenge()` in
+`src/<name>/bypassWebView.ts`, seeds the web view with the cookies the extension already holds
+(`bypassSeedCookies()`), stores what comes back in the bypass jar and the cookie store, and logs
+`<name> bypass: ...` with the page title and the cookie count. The `WebViewRow` (and with it the app's broken
+inject) is gone from all five forms; `cloudflareBypassCompleted()` stays implemented because the app still calls it
+if a sheet is opened from elsewhere.
+
+MadaraDex keeps its chapter-page behaviour: the button opens the last chapter read (or the site root) because the
+site's image check only runs there. McReader keeps its Safe Mode toggle in the same form as the button.
+
+Harness: 260 checks. Each settings test now finds the `buttonRow`, stubs `executeInWebView`, presses the row
+through its `SelectorRegistry` selector, asserts the site root opens with `loadImages: false`, and asserts the
+returned cookie reaches later requests (MadaraDex: the CDN). Versions: HiperDex 3.3.7 -> 3.3.8, MadaraDex 3.4.0 ->
+3.4.1, Mangahub 3.2.2 -> 3.2.3, McReader 2.2.0 -> 2.2.1, WebtoonXYZ 3.4.1 (unchanged).

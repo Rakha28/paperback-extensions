@@ -30,22 +30,22 @@ The repository root is served from the `gh-pages` branch (built bundles: `versio
 
 | Extension | Site | Version | Notes |
 | --- | --- | --- | --- |
-| **HiperDex** | https://hiperdex.com (also served on hiperdex.tv) | 3.3.7 | New client-rendered tRPC SPA; accepts 0.8-era chapter ids |
-| **MadaraDex** | https://madaradex.org | 3.4.0 | Custom `madaradex-reader` Madara theme; solves the site's Turnstile image check in a web view |
+| **HiperDex** | https://hiperdex.com (also served on hiperdex.tv) | 3.3.8 | New client-rendered tRPC SPA; accepts 0.8-era chapter ids |
+| **MadaraDex** | https://madaradex.org | 3.4.1 | Custom `madaradex-reader` Madara theme; solves the site's Turnstile image check in a web view |
 | **WebtoonXYZ** | https://www.webtoon.xyz | 3.4.1 | Standard WordPress Madara theme; Cloudflare check passed from Settings in the extension's own web view |
-| **Mangahub** | https://mangahub.io | 3.2.2 | GraphQL + `enc:v1` AES-GCM chapter decryption |
-| **McReader** | https://mcreader.net | 2.2.0 | Cheerio scraping; JSON `/browse-comics/data/` grid, site filters and sorting options |
+| **Mangahub** | https://mangahub.io | 3.2.3 | GraphQL + `enc:v1` AES-GCM chapter decryption |
+| **McReader** | https://mcreader.net | 2.2.1 | Cheerio scraping; JSON `/browse-comics/data/` grid, site filters and sorting options |
 
 All five provide chapter lists (newest first), chapter pages, search, discover sections, and a Cloudflare
 bypass: 403/503 raises `CloudflareError`, and every source exposes a Cloudflare bypass section under
-**Settings > Extensions > <name>**. HiperDex, MadaraDex, Mangahub and McReader open the site in the app's own web
-view there ("Open <name> to pass the check"); WebtoonXYZ uses a **Pass the check now** button instead, because the
-app's web view injects a script that throws on device (`SyntaxError: Return statements are only valid inside
-functions`) and never returns cookies. Each source also keeps its own copy of the bypass cookies in application
-state, so requests still carry the clearance when the app's cookie store drops it. WebtoonXYZ additionally solves
-the challenge automatically (`src/WebtoonXYZ/bypassWebView.ts`): on a 403/503 or an interstitial served with 200 it
-runs the page in `Application.executeInWebView` with its own inject, stores the `cf_clearance` it gets back, replays
-the request once, and only raises the prompt when that fails.
+**Settings > Extensions > <name>** with a **Pass the check now** button. The button runs the site in the extension's
+own `Application.executeInWebView` (`src/<name>/bypassWebView.ts`), keeps the cookies it returns, and reports how
+many are held. The app's own `WebViewRow` is not used: on device the script the app injects into that sheet throws
+(`SyntaxError: Return statements are only valid inside functions`), so it never returned a clearance. Each source
+also keeps its own copy of the bypass cookies in application state, so requests still carry the clearance when the
+app's cookie store drops it. WebtoonXYZ additionally solves the challenge automatically: on a 403/503 or an
+interstitial served with 200 it runs the page in the web view, stores the `cf_clearance` it gets back, replays the
+request once, and only raises the prompt when that fails.
 
 **HiperDex** — the site was relaunched as a client-rendered SPA with no server HTML; everything is read from
 its own tRPC API (`GET /api/trpc/<procedure>` with the site's build-time `x-cfg-auth` key, superjson framing).

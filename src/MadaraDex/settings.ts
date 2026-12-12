@@ -1,30 +1,23 @@
 /**
  * MadaraDex 0.9 settings form: Cloudflare bypass.
  *
- * 0.9 has no Discover-tab cloud button (that was 0.8). The supported entry point is a
- * WebViewRow in the extension's settings form: it opens the last chapter page (or the site
- * root) in the app's own web view, the user taps "Load chapter" so the site's Turnstile
- * check runs, and the cookies it collected are handed back to the extension.
- *
- * The request carries the app user agent and the session the extension already holds; if
- * the app applies them the web view starts past the check it is meant to solve, and if it
- * ignores them nothing changes.
+ * The app's WebViewRow opens the site in the app's own web view, but on device the script the app
+ * injects into that web view throws ("SyntaxError: Return statements are only valid inside
+ * functions"), so the row never hands cookies back. This form therefore exposes a ButtonRow:
+ * pressing it runs the site through the extension's own `Application.executeInWebView`, which
+ * uses our inject instead of the app's broken one.
  */
 
-import { Form, LabelRow, Section, WebViewRow } from "@paperback/types";
-import type { Cookie, FormSectionElement, Request } from "@paperback/types";
+import { ButtonRow, Form, LabelRow, Section } from "@paperback/types";
+import type { FormSectionElement } from "@paperback/types";
 
 export type BypassSettingsOptions = {
-  /** Site root, e.g. https://madaradex.org */
+  /** Site root, e.g. https://example.com */
   siteUrl: string;
-  /** URL the app's web view should open. */
-  webViewUrl: () => string;
-  /** Headers the web view request should carry (app user agent, site referer). */
-  webViewHeaders: () => Record<string, string>;
-  /** Cookies the extension already holds, to seed the web view with. */
-  webViewCookies: () => Readonly<Record<string, string>>;
-  /** Persist the cookies the web view collected. */
-  storeCookies: (cookies: Cookie[]) => Promise<void>;
+  /** Names of the bypass cookies already held, for the status line. */
+  storedCookies: () => ReadonlyArray<string>;
+  /** Runs the site in the extension's own web view; true when the check passed. */
+  passCheck: () => Promise<boolean>;
 };
 
 export class MadaraDexSettingsForm extends Form {
@@ -37,20 +30,15 @@ export class MadaraDexSettingsForm extends Form {
 
   override getSections(): FormSectionElement<unknown>[] {
     const siteUrl = this.options.siteUrl;
-    const stored = Object.keys(this.options.webViewCookies());
+    const stored = this.options.storedCookies();
     const storedNote =
       stored.length > 0
         ? ` Cookies already stored: ${stored.slice(0, 4).join(", ")}${stored.length > 4 ? "…" : ""}.`
         : "";
 
-    const request: Request = {
-      url: this.options.webViewUrl(),
-      method: "GET",
-      headers: this.options.webViewHeaders(),
-      cookies: { ...this.options.webViewCookies() },
-    };
+    const sections: FormSectionElement<unknown>[] = [];
 
-    return [
+    sections.push(
       Section(
         {
           id: "cloudflareBypass",
@@ -62,25 +50,22 @@ export class MadaraDexSettingsForm extends Form {
           LabelRow("cloudflareBypassHelp", {
             title: "Pass the browser check",
             subtitle:
-              `Opens the last chapter page you read (or ${siteUrl}) inside the app. Tap "Load chapter" to run the site image check, then close the web view.` +
+              `Runs ${siteUrl} in the extension's own web view and keeps the cookies it returns.` +
               storedNote,
           }),
-          WebViewRow("cloudflareBypassWebView", {
-            title: "Open MadaraDex to pass the check",
-            request,
-            onComplete: Application.Selector(this as MadaraDexSettingsForm, "handleBypassComplete"),
-            onCancel: Application.Selector(this as MadaraDexSettingsForm, "handleBypassCancel"),
+          ButtonRow("cloudflareBypassButton", {
+            title: "Pass the check now",
+            onSelect: Application.Selector(this as MadaraDexSettingsForm, "handlePassCheck"),
           }),
         ],
       ),
-    ];
+    );
+
+    return sections;
   }
 
-  async handleBypassComplete(cookies: Cookie[]): Promise<void> {
-    await this.options.storeCookies(cookies);
-  }
-
-  async handleBypassCancel(): Promise<void> {
-    // Closing the web view without finishing the check keeps the previous cookies.
+  async handlePassCheck(): Promise<void> {
+    await this.options.passCheck();
+    this.reloadForm();
   }
 }

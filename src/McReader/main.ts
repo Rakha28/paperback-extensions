@@ -21,6 +21,7 @@ import {
 import type McReaderConfig from "./pbconfig";
 import { McReaderSearchForm } from "./forms";
 import { McReaderSettingsForm } from "./settings";
+import { solveCloudflareChallenge } from "./bypassWebView";
 import { BypassCookieJar } from "./bypassCookies";
 import {
     DEFAULT_SORT,
@@ -206,21 +207,62 @@ export class McReaderExtension implements ExtensionImpl<typeof McReaderConfig> {
         return SORTING_OPTIONS;
     }
 
-    /** 0.9 entry point: Settings > Extensions > McReader > "Open McReader to pass the check". */
-    async getSettingsForm(): Promise<Form> {
-        const userAgent = await Application.getDefaultUserAgent();
-        return new McReaderSettingsForm({
-            siteUrl: DOMAIN,
-            webViewUrl: () => `${DOMAIN}/`,
-            webViewHeaders: () => ({ referer: `${DOMAIN}/`, "user-agent": userAgent }),
-            webViewCookies: () => this.jar.values(),
-            storeCookies: (cookies) => this.storeBypassCookies(cookies),
-            safeMode: () => safeModeEnabled(),
-            setSafeMode: (value) => {
-                Application.setState(value, SAFE_MODE_STATE_KEY);
-            },
-        });
+  /** 0.9 entry point: Settings > Extensions > McReader > "Pass the check now". */
+  async getSettingsForm(): Promise<Form> {
+    return new McReaderSettingsForm({
+      siteUrl: DOMAIN,
+      storedCookies: () => Object.keys(this.jar.values()),
+      passCheck: () => this.passBypassCheck(),
+      safeMode: () => safeModeEnabled(),
+      setSafeMode: (value) => {
+        Application.setState(value, SAFE_MODE_STATE_KEY);
+      },
+    });
+  }
+
+  /** URL the bypass web view opens. */
+  private bypassPageUrl(): string {
+    return `${DOMAIN}/`;
+  }
+
+  /**
+   * Settings button: run the site in the extension's own web view. The app's WebViewRow
+   * cannot be used - its injected script throws on device, so it never returns cookies.
+   */
+  private async passBypassCheck(): Promise<boolean> {
+    try {
+      const userAgent = await Application.getDefaultUserAgent();
+      const result = await solveCloudflareChallenge({
+        pageUrl: this.bypassPageUrl(),
+        cookies: this.bypassSeedCookies(),
+        userAgent,
+      });
+      console.log("McReader bypass: " + result.detail);
+      if (result.cookies.length > 0) await this.storeBypassCookies(result.cookies);
+      return result.solved;
+    } catch (error) {
+      console.log("McReader bypass: web view failed: " + (error instanceof Error ? error.message : String(error)));
+      return false;
     }
+  }
+
+  /** Cookies the extension already holds, in the shape `executeInWebView` expects. */
+  private bypassSeedCookies(): Cookie[] {
+    const cookies: Cookie[] = [];
+    const seen = new Set<string>();
+    const domain = DOMAIN.replace(/^https?:\/\//, "");
+    for (const [name, value] of Object.entries(this.jar.values())) {
+      if (name === "" || value === "" || seen.has(name)) continue;
+      seen.add(name);
+      cookies.push({ name, value, domain, path: "/" });
+    }
+    for (const cookie of this.cookieStorage.cookies) {
+      if (cookie.name === "" || cookie.value === "" || seen.has(cookie.name)) continue;
+      seen.add(cookie.name);
+      cookies.push({ ...cookie, domain: cookie.domain === "" ? domain : cookie.domain });
+    }
+    return cookies;
+  }
 
     /** Persist the cookies the bypass web view collected and keep the extension's own copy. */
     private async storeBypassCookies(cookies: Cookie[]): Promise<void> {

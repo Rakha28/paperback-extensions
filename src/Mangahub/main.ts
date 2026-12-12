@@ -30,6 +30,7 @@ import type MangahubConfig from "./pbconfig";
 import { decryptEncryptedPages } from "./crypto";
 import { MangahubSearchForm } from "./forms";
 import { MangahubSettingsForm } from "./settings";
+import { solveCloudflareChallenge } from "./bypassWebView";
 import { BypassCookieJar } from "./bypassCookies";
 import {
   API_LIMIT_EXCEEDED_MESSAGE,
@@ -440,16 +441,57 @@ export class MangahubExtension implements ExtensionImpl<typeof MangahubConfig> {
   // Cloudflare bypass
   // ---------------------------------------------------------------------------
 
-  /** 0.9 entry point: Settings > Extensions > Mangahub > "Open Mangahub to pass the check". */
+  /** 0.9 entry point: Settings > Extensions > Mangahub > "Pass the check now". */
   async getSettingsForm(): Promise<Form> {
-    const userAgent = await Application.getDefaultUserAgent();
     return new MangahubSettingsForm({
       siteUrl: MH_DOMAIN,
-      webViewUrl: () => `${MH_DOMAIN}/`,
-      webViewHeaders: () => ({ referer: `${MH_DOMAIN}/`, "user-agent": userAgent }),
-      webViewCookies: () => this.jar.values(),
-      storeCookies: (cookies) => this.storeBypassCookies(cookies),
+      storedCookies: () => Object.keys(this.jar.values()),
+      passCheck: () => this.passBypassCheck(),
     });
+  }
+
+  /** URL the bypass web view opens. */
+  private bypassPageUrl(): string {
+    return `${MH_DOMAIN}/`;
+  }
+
+  /**
+   * Settings button: run the site in the extension's own web view. The app's WebViewRow
+   * cannot be used - its injected script throws on device, so it never returns cookies.
+   */
+  private async passBypassCheck(): Promise<boolean> {
+    try {
+      const userAgent = await Application.getDefaultUserAgent();
+      const result = await solveCloudflareChallenge({
+        pageUrl: this.bypassPageUrl(),
+        cookies: this.bypassSeedCookies(),
+        userAgent,
+      });
+      console.log("Mangahub bypass: " + result.detail);
+      if (result.cookies.length > 0) await this.storeBypassCookies(result.cookies);
+      return result.solved;
+    } catch (error) {
+      console.log("Mangahub bypass: web view failed: " + (error instanceof Error ? error.message : String(error)));
+      return false;
+    }
+  }
+
+  /** Cookies the extension already holds, in the shape `executeInWebView` expects. */
+  private bypassSeedCookies(): Cookie[] {
+    const cookies: Cookie[] = [];
+    const seen = new Set<string>();
+    const domain = MH_DOMAIN.replace(/^https?:\/\//, "");
+    for (const [name, value] of Object.entries(this.jar.values())) {
+      if (name === "" || value === "" || seen.has(name)) continue;
+      seen.add(name);
+      cookies.push({ name, value, domain, path: "/" });
+    }
+    for (const cookie of this.cookieStorage.cookies) {
+      if (cookie.name === "" || cookie.value === "" || seen.has(cookie.name)) continue;
+      seen.add(cookie.name);
+      cookies.push({ ...cookie, domain: cookie.domain === "" ? domain : cookie.domain });
+    }
+    return cookies;
   }
 
   /** Persist the cookies the bypass web view collected and keep the extension's own copy. */

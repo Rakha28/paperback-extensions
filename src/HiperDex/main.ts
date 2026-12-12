@@ -30,6 +30,7 @@ import {
 import type HiperDexConfig from "./pbconfig";
 import { HiperDexSearchForm } from "./forms";
 import { HiperDexSettingsForm } from "./settings";
+import { solveCloudflareChallenge } from "./bypassWebView";
 import { BypassCookieJar } from "./bypassCookies";
 import {
   DEFAULT_SORT,
@@ -116,20 +117,57 @@ export class HiperDexExtension implements ExtensionImpl<typeof HiperDexConfig> {
   // Settings (0.9 Cloudflare bypass web view)
   // ---------------------------------------------------------------------------
 
+  /** 0.9 entry point: Settings > Extensions > HiperDex > "Pass the check now". */
   async getSettingsForm(): Promise<Form> {
-    // Resolved once: the app's own user agent, so the site does not treat the web view as a bot.
-    const userAgent = await Application.getDefaultUserAgent();
     return new HiperDexSettingsForm({
       siteUrl: DOMAIN,
-      webViewUrl: () => `${DOMAIN}/`,
-      webViewHeaders: () => ({ referer: `${DOMAIN}/`, "user-agent": userAgent }),
-      // Seeding the stored session gives the web view the clearance that already passed; the
-      // app may ignore it, but it costs nothing and skips a check when it does not.
-      webViewCookies: () => this.jar.values(),
-      storeCookies: async (cookies) => {
-        this.storeBypassCookies(cookies);
-      },
+      storedCookies: () => Object.keys(this.jar.values()),
+      passCheck: () => this.passBypassCheck(),
     });
+  }
+
+  /** URL the bypass web view opens. */
+  private bypassPageUrl(): string {
+    return `${DOMAIN}/`;
+  }
+
+  /**
+   * Settings button: run the site in the extension's own web view. The app's WebViewRow
+   * cannot be used - its injected script throws on device, so it never returns cookies.
+   */
+  private async passBypassCheck(): Promise<boolean> {
+    try {
+      const userAgent = await Application.getDefaultUserAgent();
+      const result = await solveCloudflareChallenge({
+        pageUrl: this.bypassPageUrl(),
+        cookies: this.bypassSeedCookies(),
+        userAgent,
+      });
+      console.log("HiperDex bypass: " + result.detail);
+      if (result.cookies.length > 0) await this.storeBypassCookies(result.cookies);
+      return result.solved;
+    } catch (error) {
+      console.log("HiperDex bypass: web view failed: " + (error instanceof Error ? error.message : String(error)));
+      return false;
+    }
+  }
+
+  /** Cookies the extension already holds, in the shape `executeInWebView` expects. */
+  private bypassSeedCookies(): Cookie[] {
+    const cookies: Cookie[] = [];
+    const seen = new Set<string>();
+    const domain = DOMAIN.replace(/^https?:\/\//, "");
+    for (const [name, value] of Object.entries(this.jar.values())) {
+      if (name === "" || value === "" || seen.has(name)) continue;
+      seen.add(name);
+      cookies.push({ name, value, domain, path: "/" });
+    }
+    for (const cookie of this.cookieStorage.cookies) {
+      if (cookie.name === "" || cookie.value === "" || seen.has(cookie.name)) continue;
+      seen.add(cookie.name);
+      cookies.push({ ...cookie, domain: cookie.domain === "" ? domain : cookie.domain });
+    }
+    return cookies;
   }
 
   /**

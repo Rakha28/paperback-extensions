@@ -38,6 +38,7 @@ import type { CheerioAPI } from "cheerio";
 import type MadaraDexConfig from "./pbconfig";
 import { MadaraDexSearchForm } from "./forms";
 import { MadaraDexSettingsForm } from "./settings";
+import { solveCloudflareChallenge } from "./bypassWebView";
 import { BypassCookieJar } from "./bypassCookies";
 import { readChapterImageChallenge, requestImageChallenge, solveImageChallenge } from "./imageAuth";
 import {
@@ -134,27 +135,42 @@ export class MadaraDexExtension implements ExtensionImpl<typeof MadaraDexConfig>
   // Settings (0.9 Cloudflare bypass web view)
   // ---------------------------------------------------------------------------
 
+  /** 0.9 entry point: Settings > Extensions > MadaraDex > "Pass the check now". */
   async getSettingsForm(): Promise<Form> {
-    // Resolved once: the app's own user agent, so the site does not treat the web view as a bot.
-    const userAgent = await Application.getDefaultUserAgent();
     return new MadaraDexSettingsForm({
       siteUrl: DOMAIN,
-      // The image check runs on a chapter page; reopen the last one the user read so
-      // the web view lands exactly where "Load chapter" is available.
-      webViewUrl: () => {
-        const lastChapterUrl = Application.getState(LAST_CHAPTER_URL_STATE_KEY);
-        return typeof lastChapterUrl === "string" && lastChapterUrl.trim() !== ""
-          ? lastChapterUrl.trim()
-          : `${DOMAIN}/`;
-      },
-      webViewHeaders: () => ({ referer: `${DOMAIN}/`, "user-agent": userAgent }),
-      // Seeding the stored session gives the web view the grant that already passed; the app
-      // may ignore it, but it costs nothing and skips a check when it does not.
-      webViewCookies: () => this.jar.values(),
-      storeCookies: async (cookies) => {
-        this.storeBypassCookies(cookies);
-      },
+      storedCookies: () => Object.keys(this.jar.values()),
+      passCheck: () => this.passBypassCheck(),
     });
+  }
+
+  /** URL the bypass web view opens: the last chapter read, or the site root. */
+  private bypassPageUrl(): string {
+    const lastChapterUrl = Application.getState(LAST_CHAPTER_URL_STATE_KEY);
+    return typeof lastChapterUrl === "string" && lastChapterUrl.trim() !== ""
+      ? lastChapterUrl.trim()
+      : `${DOMAIN}/`;
+  }
+
+  /**
+   * Settings button: run the site in the extension's own web view. The app's WebViewRow
+   * cannot be used - its injected script throws on device, so it never returns cookies.
+   */
+  private async passBypassCheck(): Promise<boolean> {
+    try {
+      const userAgent = await Application.getDefaultUserAgent();
+      const result = await solveCloudflareChallenge({
+        pageUrl: this.bypassPageUrl(),
+        cookies: this.bypassSeedCookies(),
+        userAgent,
+      });
+      console.log("MadaraDex bypass: " + result.detail);
+      if (result.cookies.length > 0) await this.storeBypassCookies(result.cookies);
+      return result.solved;
+    } catch (error) {
+      console.log("MadaraDex bypass: web view failed: " + (error instanceof Error ? error.message : String(error)));
+      return false;
+    }
   }
 
   /**
