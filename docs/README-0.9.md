@@ -392,6 +392,24 @@ needed. Both steps (challenge and grant) then use that transport for the rest of
 Logs: `the origin refused the HTTP client, retrying through the app web view`, `the web view exchange was accepted`,
 and the same `challenge answered HTTP ...` lines for the fallback. Version: MadaraDex 3.4.3 -> 3.4.4.
 
+## 3.4.7 MadaraDex: the exchange now looks exactly like the site's own reader (2026-12-13)
+
+The site ships its reader client at `wp-content/plugins/madaradex-core/assets/image-protection.js`; reading it
+settled the open questions:
+
+- The endpoint in `mdxImageProtection.refreshUrl` is correct, and the request is a plain
+  `application/x-www-form-urlencoded;charset=UTF-8` POST with **no** `X-Requested-With`, no custom accept and
+  `mode: 'same-origin'`. Our extra headers were a bot signal, so they are gone on both transports.
+- The challenge step answers **HTTP 202** (the grant answers 200). Ours required 200, so a successful challenge
+  would have been read as a refusal. Any 2xx is accepted now.
+- Cloudflare refuses the POST whenever the request does not belong to a cleared session. The exchange web view now
+  receives the cookies the bypass stored (`storage.cookies`), so it loads the chapter inside the same session
+  instead of in an empty one.
+- A refused exchange now also reports what a plain GET of the same chapter returns from inside that web view
+  (`chapter GET 200 text/html`), which separates "the endpoint is wrong" from "only the POST is refused".
+
+Version: MadaraDex 3.4.6 -> 3.4.7 (262 checks).
+
 ## 3.4.5 MadaraDex: the web-view exchange reports a finished answer (2026-12-13)
 
 The 3.4.4 device log showed the fallback starting and then reading nothing:

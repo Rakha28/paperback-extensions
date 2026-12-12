@@ -351,7 +351,9 @@ export class MadaraDexExtension implements ExtensionImpl<typeof MadaraDexConfig>
       return { id: chapterId, mangaId: resolved.mangaId, pages: legacyPages };
     }
 
-    const access = await authorizeChapter($, url);
+    // The same cookies the bypass stored: the exchange's web view must load the chapter
+    // inside the cleared session or Cloudflare challenges its POST.
+    const access = await authorizeChapter($, url, this.bypassSeedCookies());
     console.log(`MadaraDex reader: ${access.pages.length} page(s) ready for ${url}`);
     return { id: chapterId, mangaId: resolved.mangaId, pages: access.pages.map((page) => page.url) };
   }

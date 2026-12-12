@@ -29,7 +29,7 @@
 import { gcm } from "@noble/ciphers/aes";
 import { p256 } from "@noble/curves/p256";
 import { sha256 } from "@noble/hashes/sha256";
-import { CloudflareError, type Request } from "@paperback/types";
+import { CloudflareError, type Cookie, type Request } from "@paperback/types";
 import type { CheerioAPI } from "cheerio";
 import { DOMAIN, isPlainRecord } from "./models";
 
@@ -370,6 +370,8 @@ type AccessAnswer = {
   contentType: string;
   bodyText: string;
   data: AccessData | undefined;
+  /** Set by the web-view transport when the POST is refused: does a plain GET still work? */
+  probe?: string;
 };
 
 function readAccessData(payload: unknown): AccessData | undefined {
@@ -416,10 +418,13 @@ async function postAccess(
     url: config.refreshUrl,
     method: "POST",
     headers: {
-      "content-type": "application/x-www-form-urlencoded; charset=UTF-8",
-      "x-requested-with": "XMLHttpRequest",
-      "sec-fetch-mode": "same-origin",
-      accept: "application/json, text/plain, */*",
+      // Exactly the header set the site's own reader sends: a form POST from the chapter
+      // origin. Anything else (X-Requested-With, extra accepts) is a bot signal.
+      "content-type": "application/x-www-form-urlencoded;charset=UTF-8",
+      "sec-fetch-mode": "cors",
+      "sec-fetch-site": "same-origin",
+      "sec-fetch-dest": "empty",
+      accept: "*/*",
       referer: chapterUrl,
       origin: DOMAIN,
     },
@@ -436,11 +441,17 @@ async function postAccess(
   };
 }
 
+/** The endpoint answers the challenge with 202 and the grant with 200; both are successes. */
+function isAccepted(answer: AccessAnswer): answer is AccessAnswer & { data: AccessData } {
+  return answer.status >= 200 && answer.status < 300 && answer.data !== undefined;
+}
+
 /** One line for the device log: what the endpoint answered when it refused a step. */
 function describeRefusal(stage: string, answer: AccessAnswer): string {
   const flat = answer.bodyText.replace(/\s+/g, " ").trim().slice(0, 240);
   const cf = answer.bodyText.indexOf("cf-challenge") !== -1 || answer.bodyText.indexOf("Just a moment") !== -1;
-  return `MadaraDex reader: ${stage} answered HTTP ${answer.status} (${answer.contentType || "no content-type"}${cf ? ", Cloudflare challenge" : ""}): ${flat || "empty body"}`;
+  const probe = answer.probe === undefined ? "" : `; ${answer.probe}`;
+  return `MadaraDex reader: ${stage} answered HTTP ${answer.status} (${answer.contentType || "no content-type"}${cf ? ", Cloudflare challenge" : ""})${probe}: ${flat || "empty body"}`;
 }
 
 /** The document the web view loads before the exchange runs from its origin. */
@@ -461,16 +472,18 @@ const ANSWER_COOKIE_PREFIX = "mdx_answer_";
  * returned string already holds the finished result. A chunked cookie copy is written as a second
  * channel because cookies do reach the app from these pages.
  */
-function accessInjectScript(refreshUrl: string, fields: ReadonlyArray<readonly [string, string]>): string {
+function accessInjectScript(
+  refreshUrl: string,
+  chapterUrl: string,
+  fields: ReadonlyArray<readonly [string, string]>,
+): string {
   return [
     "return (function () {",
     "  var result;",
     "  try {",
     "    var xhr = new XMLHttpRequest();",
     `    xhr.open('POST', ${jsLiteral(refreshUrl)}, false);`,
-    "    xhr.setRequestHeader('content-type', 'application/x-www-form-urlencoded; charset=UTF-8');",
-    "    xhr.setRequestHeader('x-requested-with', 'XMLHttpRequest');",
-    "    xhr.setRequestHeader('accept', 'application/json, text/plain, */*');",
+    "    xhr.setRequestHeader('content-type', 'application/x-www-form-urlencoded;charset=UTF-8');",
     `    xhr.send(${jsLiteral(formEncode(fields))});`,
     "    result = {",
     "      status: xhr.status,",
@@ -479,6 +492,16 @@ function accessInjectScript(refreshUrl: string, fields: ReadonlyArray<readonly [
     "    };",
     "  } catch (error) {",
     "    result = { status: 0, contentType: '', body: 'web view exchange failed: ' + String(error) };",
+    "  }",
+    "  if (!(result.status >= 200 && result.status < 300)) {",
+    "    try {",
+    "      var probe = new XMLHttpRequest();",
+    `      probe.open('GET', ${jsLiteral(chapterUrl)}, false);`,
+    "      probe.send();",
+    "      result.probe = 'chapter GET ' + probe.status + ' ' + (probe.getResponseHeader('content-type') || '');",
+    "    } catch (probeError) {",
+    "      result.probe = 'chapter GET failed: ' + String(probeError);",
+    "    }",
     "  }",
     "  var json = JSON.stringify(result);",
     "  try {",
@@ -501,7 +524,8 @@ function answerFromJson(text: string): AccessAnswer | undefined {
   const status = typeof parsed["status"] === "number" ? parsed["status"] : 0;
   const contentType = typeof parsed["contentType"] === "string" ? parsed["contentType"] : "";
   const bodyText = typeof parsed["body"] === "string" ? parsed["body"] : "";
-  return { status, contentType, bodyText, data: readAccessData(parseJson(bodyText)) };
+  const probe = typeof parsed["probe"] === "string" ? parsed["probe"] : undefined;
+  return { status, contentType, bodyText, data: readAccessData(parseJson(bodyText)), probe };
 }
 
 function decodeCookieValue(value: string): string {
@@ -532,6 +556,7 @@ async function postAccessViaWebView(
   chapterUrl: string,
   fields: ReadonlyArray<readonly [string, string]>,
   userAgent: string | undefined,
+  seedCookies: ReadonlyArray<Cookie>,
 ): Promise<AccessAnswer> {
   let execution: Awaited<ReturnType<typeof Application.executeInWebView>> | undefined;
   try {
@@ -543,8 +568,10 @@ async function postAccessViaWebView(
         loadImages: false,
         userAgent,
       },
-      inject: accessInjectScript(config.refreshUrl, fields),
-      storage: { cookies: [] },
+      inject: accessInjectScript(config.refreshUrl, chapterUrl, fields),
+      // The site's clearance and session cookies have to travel with the page, otherwise
+      // Cloudflare challenges the POST and the exchange reads back a 403 document.
+      storage: { cookies: [...seedCookies] },
       captureConsoleLog: true,
     });
   } catch (error) {
@@ -577,6 +604,7 @@ async function turnstileToken(
   config: ReaderProtectionConfig,
   cData: string,
   userAgent: string | undefined,
+  cookies: ReadonlyArray<Cookie>,
 ): Promise<string> {
   const settings = jsLiteral({ siteKey: config.siteKey, action: config.action, cData });
   const script = [
@@ -616,7 +644,7 @@ async function turnstileToken(
   const execution = await Application.executeInWebView({
     source: { html, baseUrl: chapterUrl, loadCSS: false, loadImages: false, userAgent },
     inject: "return document.title",
-    storage: { cookies: [] },
+    storage: { cookies: [...cookies] },
     captureConsoleLog: true,
   });
   const title = typeof execution.result === "string" ? execution.result : "";
@@ -682,11 +710,19 @@ function serializeAuthorize<T>(task: () => Promise<T>): Promise<T> {
 }
 
 /** Authorize `chapterUrl` from its chapter document and return usable page URLs. */
-export function authorizeChapter(document: CheerioAPI, chapterUrl: string): Promise<ReaderChapterAccess> {
-  return serializeAuthorize(() => authorizeChapterUnlocked(document, chapterUrl));
+export function authorizeChapter(
+  document: CheerioAPI,
+  chapterUrl: string,
+  cookies: ReadonlyArray<Cookie> = [],
+): Promise<ReaderChapterAccess> {
+  return serializeAuthorize(() => authorizeChapterUnlocked(document, chapterUrl, cookies));
 }
 
-async function authorizeChapterUnlocked(document: CheerioAPI, chapterUrl: string): Promise<ReaderChapterAccess> {
+async function authorizeChapterUnlocked(
+  document: CheerioAPI,
+  chapterUrl: string,
+  cookies: ReadonlyArray<Cookie>,
+): Promise<ReaderChapterAccess> {
   const config = readReaderProtection(document);
   if (config === undefined) {
     throw new Error(
@@ -718,7 +754,9 @@ async function authorizeChapterUnlocked(document: CheerioAPI, chapterUrl: string
 
   let useWebView = false;
   const stage = (fields: ReadonlyArray<readonly [string, string]>): Promise<AccessAnswer> =>
-    useWebView ? postAccessViaWebView(config, chapterUrl, fields, userAgent) : postAccess(config, chapterUrl, fields);
+    useWebView
+      ? postAccessViaWebView(config, chapterUrl, fields, userAgent, cookies)
+      : postAccess(config, chapterUrl, fields);
 
   let answer: AccessData | undefined;
   for (let attempt = 0; attempt < 2 && answer === undefined; attempt++) {
@@ -729,17 +767,17 @@ async function authorizeChapterUnlocked(document: CheerioAPI, chapterUrl: string
       ["manual_verification", attempt > 0 ? "1" : "0"],
     ];
     let begin = await stage(challengeFields);
-    if (begin.status !== 200 || begin.data === undefined) {
+    if (!isAccepted(begin)) {
       console.log(describeRefusal("challenge", begin));
       if (!useWebView) {
         useWebView = true;
         console.log("MadaraDex reader: the origin refused the HTTP client, retrying through the app web view");
         begin = await stage(challengeFields);
-        if (begin.status === 200 && begin.data !== undefined) {
+        if (isAccepted(begin)) {
           console.log("MadaraDex reader: the web view exchange was accepted");
         }
       }
-      if (begin.status !== 200 || begin.data === undefined) {
+      if (!isAccepted(begin)) {
         console.log(describeRefusal("challenge (web view)", begin));
         if (attempt === 0) {
           await pause(1500);
@@ -756,7 +794,7 @@ async function authorizeChapterUnlocked(document: CheerioAPI, chapterUrl: string
     let token = "";
     if (begin.data.turnstileRequired) {
       const cData = base64UrlEncode(sha256(asciiBytes(signature)));
-      token = await turnstileToken(chapterUrl, config, cData, userAgent);
+      token = await turnstileToken(chapterUrl, config, cData, userAgent, cookies);
     }
 
     const granted = await stage([
@@ -767,7 +805,7 @@ async function authorizeChapterUnlocked(document: CheerioAPI, chapterUrl: string
       ["reader_signature", signature],
       ["cf-turnstile-response", token],
     ]);
-    if (granted.status !== 200 || granted.data === undefined) {
+    if (!isAccepted(granted)) {
       console.log(describeRefusal("grant", granted));
       if (attempt === 0) {
         await pause(1500);
