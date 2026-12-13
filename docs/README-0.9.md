@@ -467,3 +467,20 @@ bypassed. Two things in our page pushed it onto the visible-tap path:
 The log line is now `MadaraDex reader: turnstile finished after <ms>ms as "<title>" (web view UA: <ua>)`. If it
 still ends with `needs-interaction`, the site demands a real tap, which an offscreen web view cannot give — that
 is the one case the extension cannot solve on its own. Version: MadaraDex 3.4.12 -> 3.4.13.
+
+## 3.4.14 MadaraDex: the Turnstile answer is JSON, not two lines (2026-12-13)
+
+The first 3.4.13 device log caught a bug in our own page rather than in the site: every Turnstile attempt
+ended with
+
+    MadaraDex reader: turnstile web view failed after 2456ms: Error Domain=WKErrorDomain Code=4
+    "A JavaScript exception occurred" ... SyntaxError: Unexpected EOF
+
+`Unexpected EOF` is an unterminated string literal, and the culprit was the inject itself. It was written as
+`return document.title + '\n' + navigator.userAgent` — a real newline inside the single-quoted JavaScript
+literal, so the injected script ended mid-string. (The bypass page uses `'\\n'`, which is why the same idea
+works there.)
+
+The page now reports `return JSON.stringify({ title: document.title, ua: navigator.userAgent })` and the
+extension parses it, with the plain-string answer still accepted for older shapes. The harness asserts that the
+inject contains no raw newline. Version: MadaraDex 3.4.13 -> 3.4.14.

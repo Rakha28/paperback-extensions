@@ -681,7 +681,9 @@ async function turnstileToken(
       // No userAgent override: the widget has to see the engine's own user agent, otherwise
       // the claimed browser does not match the web view and Cloudflare asks for a tap.
       source: { html, baseUrl: chapterUrl, loadCSS: true, loadImages: true },
-      inject: "return document.title + '\n' + navigator.userAgent",
+      // A real newline inside this string would terminate the injected literal and the app reports
+      // "SyntaxError: Unexpected EOF" (3.4.13 device log), so the answer is JSON, not two lines.
+      inject: "return JSON.stringify({ title: document.title, ua: navigator.userAgent })",
       storage: { cookies: [...cookies] },
       captureConsoleLog: true,
     });
@@ -693,7 +695,19 @@ async function turnstileToken(
   }
   const raw = execution.result;
   const answer = typeof raw === "string" ? raw : "";
-  const [title = "", webViewAgent = ""] = answer.split("\n");
+  let title = "";
+  let webViewAgent = "";
+  if (answer.trim().startsWith("{")) {
+    try {
+      const parsed = JSON.parse(answer) as { title?: unknown; ua?: unknown };
+      title = typeof parsed.title === "string" ? parsed.title : "";
+      webViewAgent = typeof parsed.ua === "string" ? parsed.ua : "";
+    } catch {
+      title = answer;
+    }
+  } else {
+    title = answer;
+  }
   console.log(
     `MadaraDex reader: turnstile finished after ${Date.now() - startedAt}ms as "${title.slice(0, 120)}"` +
       (typeof raw === "string" ? "" : ` (inject gave ${raw === null ? "null" : typeof raw})`) +
