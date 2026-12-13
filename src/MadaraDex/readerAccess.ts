@@ -648,7 +648,6 @@ async function turnstileToken(
     "        cData: CFG.cData,",
     "        theme: 'dark',",
     "        appearance: 'interaction-only',",
-    "        execution: 'execute',",
     "        callback: function (token) { finish('mdx-token:' + token); },",
     "        'error-callback': function (code) { finish('mdx-fail:widget:' + code); },",
     "        'timeout-callback': function () { giveUp('widget-timeout'); },",
@@ -657,9 +656,10 @@ async function turnstileToken(
     "        'before-interactive-callback': function () { giveUp('needs-interaction'); },",
     "        'unsupported-callback': function () { giveUp('unsupported'); }",
     "      });",
+    // No execution: 'execute' and no explicit execute(): the widget starts the check by
+    // itself, which is the only way Cloudflare offers its invisible pass.
+    "      void widget;",
     "      at('rendered');",
-    "      window.turnstile.execute(widget);",
-    "      at('executing');",
     "    } catch (error) { finish('mdx-fail:render:' + error); }",
     "  }, 250);",
     `  setTimeout(function () { giveUp('released'); }, ${TURNSTILE_RELEASE_MS});`,
@@ -678,8 +678,10 @@ async function turnstileToken(
     execution = await Application.executeInWebView({
       // Turnstile runs its check frame on a full page: a page loaded without CSS or images is
       // one more reason for it to ask for a tap, so this web view loads both.
-      source: { html, baseUrl: chapterUrl, loadCSS: true, loadImages: true, userAgent },
-      inject: "return document.title",
+      // No userAgent override: the widget has to see the engine's own user agent, otherwise
+      // the claimed browser does not match the web view and Cloudflare asks for a tap.
+      source: { html, baseUrl: chapterUrl, loadCSS: true, loadImages: true },
+      inject: "return document.title + '\n' + navigator.userAgent",
       storage: { cookies: [...cookies] },
       captureConsoleLog: true,
     });
@@ -690,10 +692,12 @@ async function turnstileToken(
     throw error;
   }
   const raw = execution.result;
-  const title = typeof raw === "string" ? raw : "";
+  const answer = typeof raw === "string" ? raw : "";
+  const [title = "", webViewAgent = ""] = answer.split("\n");
   console.log(
     `MadaraDex reader: turnstile finished after ${Date.now() - startedAt}ms as "${title.slice(0, 120)}"` +
-      (typeof raw === "string" ? "" : ` (inject gave ${raw === null ? "null" : typeof raw})`),
+      (typeof raw === "string" ? "" : ` (inject gave ${raw === null ? "null" : typeof raw})`) +
+      ` (web view UA: ${webViewAgent || "unknown"})`,
   );
   if (!title.startsWith("mdx-token:")) {
     throw new Error(`MadaraDex: the site's Turnstile check did not complete (${title || "no answer"}).`);

@@ -444,3 +444,26 @@ Harness: the Turnstile check now expects `return document.title`, every captured
 and a new check drops the injected value and answers from cookie chunks alone (262 checks).
 Versions: HiperDex 3.3.8 -> 3.3.9, MadaraDex 3.4.5 -> 3.4.6, Mangahub 3.2.3 -> 3.2.4, McReader 2.2.1 -> 2.2.2,
 WebtoonXYZ 3.4.1 -> 3.4.2.
+## 3.4.13 MadaraDex: the Turnstile widget runs the way Cloudflare expects (2026-12-13)
+
+The 3.4.11/3.4.12 device log showed the exchange itself working — **the 403 is gone**: the challenge was
+answered with 202, the grant was attempted, and the only failure left was
+
+    MadaraDex reader: turnstile finished after 4040ms as "mdx-fail:needs-interaction:executing:3611ms:holds=1"
+
+A real-browser capture of the same site says `turnstileRequired: true` for ordinary pages too (the challenge
+POST is `202 {"success":true,"data":{"challenge":"...","turnstileRequired":true}}`, 312-byte body, no
+`cf_clearance` cookie needed), so a Turnstile token is mandatory and the widget has to be passed rather than
+bypassed. Two things in our page pushed it onto the visible-tap path:
+
+- we rendered with `execution: 'execute'` and then called `turnstile.execute()`; a programmatic start makes
+  Cloudflare serve only the interactive checkbox. The widget now renders and starts by itself, like the
+  reference client (keiyoushi's `TurnstileHelper`, which shows an overlay only when a tap is truly required).
+- we handed the page the app's `getDefaultUserAgent()`, so the browser Turnstile saw did not match the WebKit
+  engine actually running it (the reference helper's rule: "the claimed browser matches the engine"). The
+  Turnstile web view now keeps the engine's own user agent and reports it in the log as `web view UA: ...`;
+  the signed requests still use the app's UA.
+
+The log line is now `MadaraDex reader: turnstile finished after <ms>ms as "<title>" (web view UA: <ua>)`. If it
+still ends with `needs-interaction`, the site demands a real tap, which an offscreen web view cannot give — that
+is the one case the extension cannot solve on its own. Version: MadaraDex 3.4.12 -> 3.4.13.

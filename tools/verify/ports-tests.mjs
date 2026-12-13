@@ -1145,7 +1145,9 @@ export async function verifyMadaraDex(bundlePath) {
 
           const turnstile = webViews.filter((context) => String(context.source.html).indexOf("MadaraDex entropy") === -1);
           assertEqual(turnstile.length, 1, "expected exactly one Turnstile web view");
-          assertEqual(turnstile[0].inject, "return document.title", "the app reads inject synchronously, so the value needs return");
+          assertIncludes(String(turnstile[0].inject), "return document.title", "the app reads inject synchronously, so the value needs return");
+          assertIncludes(String(turnstile[0].inject), "navigator.userAgent", "the Turnstile page reports the web view's own user agent");
+          assertEqual(turnstile[0].source.userAgent, undefined, "the Turnstile web view must keep the engine's user agent");
           assertIncludes(String(turnstile[0].source.html), "mdx-hold", "the Turnstile page must hold its load until the widget answers");
           assertEqual(turnstile[0].source.loadCSS === true && turnstile[0].source.loadImages === true, true, "the Turnstile page must load CSS and images");
           for (const context of webViews) {
