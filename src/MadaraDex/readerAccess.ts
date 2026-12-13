@@ -676,7 +676,9 @@ async function turnstileToken(
   const startedAt = Date.now();
   try {
     execution = await Application.executeInWebView({
-      source: { html, baseUrl: chapterUrl, loadCSS: false, loadImages: false, userAgent },
+      // Turnstile runs its check frame on a full page: a page loaded without CSS or images is
+      // one more reason for it to ask for a tap, so this web view loads both.
+      source: { html, baseUrl: chapterUrl, loadCSS: true, loadImages: true, userAgent },
       inject: "return document.title",
       storage: { cookies: [...cookies] },
       captureConsoleLog: true,

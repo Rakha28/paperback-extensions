@@ -1147,6 +1147,7 @@ export async function verifyMadaraDex(bundlePath) {
           assertEqual(turnstile.length, 1, "expected exactly one Turnstile web view");
           assertEqual(turnstile[0].inject, "return document.title", "the app reads inject synchronously, so the value needs return");
           assertIncludes(String(turnstile[0].source.html), "mdx-hold", "the Turnstile page must hold its load until the widget answers");
+          assertEqual(turnstile[0].source.loadCSS === true && turnstile[0].source.loadImages === true, true, "the Turnstile page must load CSS and images");
           for (const context of webViews) {
             assertEqual(String(context.inject ?? "").indexOf("return ") === 0, true, "every inject must return its value: " + String(context.inject));
           }
