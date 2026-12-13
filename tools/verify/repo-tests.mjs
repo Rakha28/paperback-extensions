@@ -3,7 +3,9 @@ import path from "node:path";
 import vm from "node:vm";
 import { check, assert, assertEqual } from "./runtime.mjs";
 
-const EXTENSIONS = ["HiperDex", "MadaraDex", "Mangahub", "McReader", "WebtoonXYZ"];
+const EXTENSIONS = ["HiperDex", "MadaraDex", "ManhwaToon", "Mangahub", "McReader", "WebtoonXYZ"];
+// Only the sources that offer a Cloudflare bypass row declare the bypass intent.
+const CLOUDFLARE_SOURCES = new Set(["HiperDex", "MadaraDex", "Mangahub", "McReader", "WebtoonXYZ"]);
 const REPOSITORY_NAME = "Paperback Extensions (0.9)";
 
 export function verifyRepo(root, finalMode) {
@@ -25,7 +27,7 @@ export function verifyRepo(root, finalMode) {
     return versioning.builtWith;
   });
 
-  check("Repo: exactly the five expected sources", () => {
+  check("Repo: exactly the expected sources", () => {
     const ids = versioning.sources.map((source) => source.id).sort();
     assertEqual(ids.join(","), [...EXTENSIONS].sort().join(","), "source ids");
     assertEqual(versioning.repository.name, REPOSITORY_NAME, "repository name");
@@ -54,7 +56,8 @@ export function verifyRepo(root, finalMode) {
       assertEqual(info.name, entry.name, "info name");
       assertEqual(info.version, entry.version, "info version");
       assertEqual(info.contentRating, entry.contentRating, "info contentRating");
-      for (const capability of [1, 4, 16, 64]) {
+      const required = CLOUDFLARE_SOURCES.has(name) ? [1, 4, 16, 64] : [1, 4, 64];
+      for (const capability of required) {
         assert(entry.capabilities.indexOf(capability) !== -1, "capabilities missing " + capability + ": " + JSON.stringify(entry.capabilities));
       }
       return info;

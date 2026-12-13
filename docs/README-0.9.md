@@ -1,7 +1,7 @@
-# 0.9 port notes — five extensions
+# 0.9 port notes — six extensions
 
-The published repository now carries five native Paperback **0.9** sources:
-**HiperDex**, **MadaraDex**, **WebtoonXYZ**, **Mangahub** and **McReader**.
+The published repository now carries six native Paperback **0.9** sources:
+**HiperDex**, **MadaraDex**, **ManhwaToon**, **WebtoonXYZ**, **Mangahub** and **McReader**.
 See the root [README.md](../README.md) for install/build/verify instructions and the feature table.
 
 This file replaces the original Mangahub+McReader port note. It records how the three 2026 site changes were
@@ -55,14 +55,41 @@ fixture routers:
 - captured live/archived HTML for MadaraDex (home, detail, chapter, index, search, chapter-AJAX pages) and
   WebtoonXYZ (home, detail, chapter, search, genre);
 - a tRPC fixture router for HiperDex implementing the contract's procedures, framing (batch and non-batch);
-- mocks for the 0.8 Madara admin-ajax endpoints and for the MadaraDex CDN image probe.
+- mocks for the 0.8 Madara admin-ajax endpoints and for the MadaraDex CDN image probe, plus a ManhwaToon fixture
+  (home rails, title page, `/ajax/chapters/`, chapter page, live-search JSON, Referer-gated CDN).
 
 It asserts the 0.9 object graph, field mappings, newest-first chapters with real dates, absolute non-empty
 image URLs, discover pagination, advanced search round-trips, cookie storage and Cloudflare mapping.
 
-**Limitation:** the three sites are blocked from the development machine at ISP level, so these are not live
+**Limitation:** the development machine's DNS is unreliable, so these are not live
 end-to-end tests. Ground truth is the sites' own current HTML (captured via archive/reader proxies) and, for
 HiperDex, its own client bundle. Live drift is the residual risk.
+
+## ManhwaToon: a new source the app can read (1.0.0, 2026-12-13)
+
+MadaraDex's reader now requires an interactive Cloudflare Turnstile on every chapter grant — a real browser gets
+`turnstileRequired: true` as well — and Paperback 0.9 can only run an offscreen web view that returns cookies.
+No extension-side work can satisfy it, so the catalogue was re-homed. `www.manhwatoon.com` is a Madara-Ember
+child theme with the reader left open, and it carries the same adult titles (verified through the site's own
+`wp-manga-search-manga` action: *New Town Massage*, *Love and Risk*, *Wireless Onahole*).
+
+What the port has to know, all measured on the live site:
+
+- Chapter URLs are site-defined slugs (`/manhwa/<slug>/chapter12/`, sometimes `<slug>-chapter-8`), so chapter ids
+  are the slugs and `getChapters` reads them from the chapter list rather than inventing `chapter-<n>`.
+- The chapter list is `POST https://www.manhwatoon.com/manhwa/<slug>/ajax/chapters/` with an empty form body;
+  `/wp-admin/admin-ajax.php?action=manga_get_chapters` answers 400 on this theme and `/ajax/chapters/` without the
+  slug answers 404.
+- Page images are plain Madara markup: `img.wp-manga-chapter-img` with the real URL in `data-src` and no `src`.
+- `cdn.manhwatoon.com` answers 403 to a bare request and 200 to one carrying a `manhwatoon.com` `Referer`; an
+  unknown path can come back as 200 HTML, so the interceptor pins the Referer and accepts only image responses.
+- Search is only the live-search action `POST /wp-admin/admin-ajax.php` with `action=wp-manga-search-manga&title=…`;
+  the theme renders no results into `/?s=`.
+- Home has an `#ember-popular` rail, an `#ember-new` rail and a bottom Recently Updated rail whose cards carry
+  chapter links; those become featured, simple and chapter-updates discover sections.
+
+The extension declares CHAPTER/SEARCH/DISCOVER only — no Cloudflare intents, no settings form, no web view —
+because nothing on the read path needs them.
 
 ## MadaraDex chapter-image caveat
 
