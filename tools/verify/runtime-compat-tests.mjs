@@ -17,7 +17,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { check, assert, assertEqual } from "./runtime.mjs";
 
-const EXTENSION_NAMES = ["HiperDex", "MadaraDex", "WebtoonXYZ", "Mangahub", "McReader"];
+const EXTENSION_NAMES = ["HiperDex", "MadaraDex", "WebtoonXYZ", "Mangahub", "McReader", "ManhwaToon", "NovelBuddy"];
 
 function listTypeScriptFiles(dir, out = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {

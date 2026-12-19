@@ -1,7 +1,7 @@
 # Paperback 0.9 extensions
 
 Native [Paperback](https://paperback.moe) **0.9** extensions (TypeScript, `@paperback/types` 1.0.0-alpha.95),
-maintained by **Rakha28**. This repository carries the TypeScript sources of six sources; the installable
+maintained by **Rakha28**. This repository carries the TypeScript sources for seven sources; the installable
 repository is built by CI and served from the `gh-pages` branch.
 
 ## Install in the Paperback app
@@ -21,7 +21,7 @@ Deep link:
 paperback://addRepo?displayName=Paperback%20Extensions%20(0.9)&url=https%3A%2F%2Frakha28.github.io%2Fpaperback-extensions
 ```
 
-Then install any of the six sources from the repository.
+Then install any of the seven sources from the repository.
 
 The repository root is served from the `gh-pages` branch (built bundles: `versioning.json`, `index.html`,
 `<Extension>/index.js`, `<Extension>/info.json`, `<Extension>/static/`).
@@ -36,8 +36,9 @@ The repository root is served from the `gh-pages` branch (built bundles: `versio
 | **WebtoonXYZ** | https://www.webtoon.xyz | 3.4.2 | Standard WordPress Madara theme; Cloudflare check passed from Settings in the extension's own web view |
 | **Mangahub** | https://mangahub.io | 3.2.4 | GraphQL + `enc:v1` AES-GCM chapter decryption |
 | **McReader** | https://mcreader.net | 2.2.2 | Cheerio scraping; JSON `/browse-comics/data/` grid, site filters and sorting options |
+| **NovelBuddy** | https://novelbuddy.me | 1.0.0 | Novel reader: JSON API, completed titles, search and advanced filters, sanitized XHTML chapter bodies |
 
-All six provide chapter lists (newest first), chapter pages, search and discover sections. The five
+All seven provide chapter lists (newest first), chapter content, search and discover sections. The five
 Cloudflare-protected ones also provide a bypass: 403/503 raises `CloudflareError`, and every source exposes a Cloudflare bypass section under
 **Settings > Extensions > <name>** with a **Pass the check now** button. The button runs the site in the extension's
 own `Application.executeInWebView` (`src/<name>/bypassWebView.ts`), keeps the cookies it returns, and reports how
@@ -79,6 +80,14 @@ site's own browse API: Popular All Time / Top Rated / Latest Updates shelves, a 
 options, and advanced search with multi-genre, status and type filters. A Safe Mode toggle in the settings form
 sends the site's `safe_mode` flag (on by default, matching the site).
 
+**NovelBuddy** — a novel reader on novelbuddy.me's JSON API (`api.novelbuddy.me`), separate from the manga
+sources. Titles use `contentType: novel`, and each chapter is returned as a complete, sanitized XHTML
+document (`type: html`). Discover has Trending Today, Popular This Week, Trending Chapters and a 45-genre
+Browse Genres shelf. Search offers sort options plus an advanced form with included/excluded genres, status,
+origin, author and minimum/maximum chapter count; `best_match` is omitted because the API wants no sort
+parameter for it. At research time the API reported 10,000+ completed titles (its catalogue total is
+capped). NovelBuddy is not Cloudflare-protected and needs no web-view bypass.
+
 ## Migrating an old (0.8-era) library
 
 Entries saved by the old Madara-template extensions used different extension ids (numeric
@@ -109,6 +118,7 @@ bundles/
   WebtoonXYZ/ (index.js, info.json, static/icon.png)
   Mangahub/   (index.js, info.json, static/icon.png, static/placeholder.png)
   McReader/   (index.js, info.json, static/icon.png)
+  NovelBuddy/ (index.js, info.json, static/icon.png)
 ```
 
 ## Publishing
@@ -122,7 +132,7 @@ after the repository is refreshed.
 
 ## Notes and caveats
 
-- **Cloudflare.** All three 2026 sites are Cloudflare-protected. If a request returns 403/503 the extension
+- **Cloudflare.** The five Cloudflare-protected sources (HiperDex, MadaraDex, WebtoonXYZ, Mangahub and McReader) use the extension's own web-view clearance. If a request returns 403/503 the extension
   raises `CloudflareError`, and the clearance is normally obtained from the source's settings section.
   WebtoonXYZ also solves the challenge in its own web view first (see above) and only falls back to that prompt.
   A clearance is bound by Cloudflare to the User-Agent string and client IP that solved it, so it stops working

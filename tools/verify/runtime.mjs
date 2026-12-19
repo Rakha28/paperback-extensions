@@ -83,10 +83,10 @@ export function createRuntime({ handlers = [], userAgent = "PaperBack/0.9 (harne
       if (!handler) {
         throw new Error("Harness: no fixture route for " + req.method + " " + req.url);
       }
-      const body = typeof handler.body === "function" ? handler.body(req) : (handler.body ?? "");
+      const body = typeof handler.body === "function" ? await handler.body(req) : (handler.body ?? "");
       const response = {
         // A handler may model a redirect that the app followed by returning the final URL.
-        url: typeof handler.url === "function" ? handler.url(req) : (handler.url ?? req.url),
+        url: typeof handler.url === "function" ? await handler.url(req) : (handler.url ?? req.url),
         status: handler.status ?? 200,
         headers: handler.headers ?? {},
         mimeType: handler.mimeType ?? "text/html",

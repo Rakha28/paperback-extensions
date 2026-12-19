@@ -1,8 +1,8 @@
-# 0.9 port notes — six extensions
+# 0.9 port notes — the original six extensions
 
-The published repository now carries six native Paperback **0.9** sources:
+These notes cover the original six native Paperback **0.9** sources:
 **HiperDex**, **MadaraDex**, **ManhwaToon**, **WebtoonXYZ**, **Mangahub** and **McReader**.
-See the root [README.md](../README.md) for install/build/verify instructions and the feature table.
+**NovelBuddy** was added later as the seventh source. See the root [README.md](../README.md) for install/build/verify instructions, the feature table and its notes.
 
 This file replaces the original Mangahub+McReader port note. It records how the three 2026 site changes were
 handled and the limits of the verification.

@@ -3,6 +3,7 @@ import { summary } from "./runtime.mjs";
 import { verifyMangahub } from "./mangahub-tests.mjs";
 import { verifyMcReader } from "./mcreader-tests.mjs";
 import { verifyManhwaToon } from "./manhwatoon-tests.mjs";
+import { verifyNovelBuddy } from "./novelbuddy-tests.mjs";
 import { verifyHiperDex, verifyMadaraDex, verifyWebtoonXYZ } from "./ports-tests.mjs";
 import { verifyRuntimeCompatibility } from "./runtime-compat-tests.mjs";
 import { verifyRepo } from "./repo-tests.mjs";
@@ -27,6 +28,9 @@ await verifyManhwaToon(path.join(root, "bundles", "ManhwaToon", "index.js"));
 
 console.log("\n=== WebtoonXYZ (bundles/WebtoonXYZ/index.js) ===");
 await verifyWebtoonXYZ(path.join(root, "bundles", "WebtoonXYZ", "index.js"));
+
+console.log("\n=== NovelBuddy (bundles/NovelBuddy/index.js) ===");
+await verifyNovelBuddy(path.join(root, "bundles", "NovelBuddy", "index.js"));
 
 console.log("\n=== Runtime compatibility (app JS globals) ===");
 verifyRuntimeCompatibility(root);
