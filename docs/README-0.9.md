@@ -565,3 +565,4 @@ uses `reader-cipher-key-v1` and sends the grant, proof, asset and revision heade
 removed. A 404/405 cache miss, bad key header or invalid cipher body falls back to a signed direct GET using the
 `reader-image-v1` proof and the `X-MDX-Image-Scheme` response header. Same-origin reader requests keep the site's
 cookies; a 429 on either cache delivery or a page-key POST is surfaced as rate limiting rather than bypassed.
+Version: MadaraDex 3.4.14 -> 3.4.15.
