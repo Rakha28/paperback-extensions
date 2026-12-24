@@ -548,3 +548,20 @@ works there.)
 The page now reports `return JSON.stringify({ title: document.title, ua: navigator.userAgent })` and the
 extension parses it, with the plain-string answer still accepted for older shapes. The harness asserts that the
 inject contains no raw newline. Version: MadaraDex 3.4.13 -> 3.4.14.
+
+## MadaraDex scheme 8 reader (2026-12-25)
+
+The live site moved to reader scheme 8 with same-origin delivery: the reader config now uses
+`/mdx-reader-access/`, the same-origin `/mdx-reader-image/` prefix and action `mdx_reader_document`. The challenge
+answer is HTTP 202 with a 32-hex challenge; Turnstile is rendered with `execution: 'execute'` and started with
+`window.turnstile.execute()`. The grant must match the site's four-part token, have a 10–300 second lifetime, and
+carry a complete `pages` manifest plus either a valid cipher revision/ticket set or a direct-image fallback.
+
+For cached delivery the app GETs `/mdx-reader-cipher/v1/<path>?mdx_asset=<revision>.<ticket>`, then POSTs the page
+image URL for the raw key after the encrypted body arrives. The cached GET carries no proof header. The key POST
+uses `reader-cipher-key-v1` and sends the grant, proof, asset and revision headers; the direct-image GET uses
+`reader-image-v1`. The key response needs `X-MDX-Cipher-Key: 1` and the body response needs `X-MDX-Cipher-Image: 1` with
+`application/octet-stream`. After AES-GCM decryption the first plaintext byte selects the image media type and is
+removed. A 404/405 cache miss, bad key header or invalid cipher body falls back to a signed direct GET using the
+`reader-image-v1` proof and the `X-MDX-Image-Scheme` response header. Same-origin reader requests keep the site's
+cookies; a 429 on either cache delivery or a page-key POST is surfaced as rate limiting rather than bypassed.

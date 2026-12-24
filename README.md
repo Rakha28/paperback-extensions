@@ -31,7 +31,7 @@ The repository root is served from the `gh-pages` branch (built bundles: `versio
 | Extension | Site | Version | Notes |
 | --- | --- | --- | --- |
 | **HiperDex** | https://hiperdex.com (also served on hiperdex.tv) | 3.3.9 | New client-rendered tRPC SPA; accepts 0.8-era chapter ids |
-| **MadaraDex** | https://madaradex.org | 3.4.14 | Custom `madaradex-reader` Madara theme; signs the site's reader protocol, but the site now demands an interactive Cloudflare Turnstile on every chapter grant the app cannot pass — read the same titles on **ToonTop** (recommended fallback) |
+| **MadaraDex** | https://madaradex.org | 3.4.14 | Custom `madaradex-reader` theme; scheme 8 signed reader, with the Turnstile widget executed in the app web view. If the widget demands a visible interaction, **ToonTop** is the fallback |
 | **ToonTop** | https://toontop.io | 1.0.0 | **Recommended MadaraDex fallback.** Next.js data routes + JSON API: full chapter feed, home rails, local Top Today/Week/Month/Rated/Bookmarked rankings, genre search and 71 genres; page images on a Referer-gated CDN |
 | **ManhwaToon** | https://www.manhwatoon.com | 1.0.0 | Madara-Ember theme, no challenge on the reader; slug-scoped chapter lists, plain `data-src` page images behind a Referer-gated CDN (kept as a second fallback)
 | **WebtoonXYZ** | https://www.webtoon.xyz | 3.4.2 | Standard WordPress Madara theme; Cloudflare check passed from Settings in the extension's own web view |
@@ -160,19 +160,20 @@ after the repository is refreshed.
   WebtoonXYZ also solves the challenge in its own web view first (see above) and only falls back to that prompt.
   A clearance is bound by Cloudflare to the User-Agent string and client IP that solved it, so it stops working
   after an app restart, an IP change, or a couple of days; pass the check again when that happens.
-- **MadaraDex chapter images.** Reading on MadaraDex needs an interactive Cloudflare Turnstile (the site asks
-  for it on every signed chapter grant, and a browser gets it too), which Paperback 0.9 has no way to show: its web
-  view is offscreen and returns cookies only. The extension still lists, searches and opens title metadata; use
-  **ToonTop** (recommended) or **ManhwaToon** for the same adult titles. Details of the signed reader follow.
+- **MadaraDex chapter images.** Reading on MadaraDex uses the site's signed reader and a Cloudflare Turnstile
+  challenge. The extension renders and executes the widget in its app web view to mint the token for the chapter
+  grant; if Turnstile demands a visible interaction, the exchange fails with a clear reader error. Details follow.
 - **MadaraDex signed reader.** Since December 2026 the site serves chapter pages with `data-mdx-reader-*`
   markup and no usable `<img src>`; the old `mdx_ready` cookie flow is gone. `getChapterDetails` therefore
   exchanges a signed grant (`src/MadaraDex/readerAccess.ts`): it reads the reader config and chapter claim from the
   page, signs the document challenge with a fresh P-256 key, renders the site's Turnstile widget in the app web view
-  to mint the token, then stores the per-chapter grant. Each page is fetched from
-  `/mdx-reader-cipher/v1/...` with an `X-MDX-Reader-Proof` header signed over the page path and asset, after
-  which the returned key decrypts the AES-GCM payload. Image requests carry only those signed headers, never the
-  site session. The Settings button stays as the manual fallback; metadata, chapter lists, search and home never
-  depend on this.
+  to mint the token, validates the grant lifetime and page manifest, then stores the per-chapter grant. Under
+  scheme 8 each cached page (`/mdx-reader-cipher/v1/...?mdx_asset=...`) is a same-origin GET; after its encrypted
+  body arrives, a signed POST to the image URL returns the 32-byte key. The proof header is used on that POST and
+  on the direct-image GET, not the cached GET. The extension checks the cipher response
+  headers, decrypts AES-GCM and strips the media-type byte. If cached delivery is unavailable it falls back to a
+  signed direct image GET; HTTP 429 rate limits are surfaced without adding fallback traffic. The Settings button
+  stays as the manual fallback; metadata, chapter lists, search and home never depend on this.
 - **ToonTop CDN and build id.** `rx.toontop.io` covers and `tb.ttfiles.site` chapter pages answer 403 to a
   bare request and 200 (`image/webp`) only with `Referer: https://toontop.io/`; the interceptor pins that Referer
   and the app User-Agent on every request, image requests included. The Next.js build id changes on every deploy;

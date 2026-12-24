@@ -6,12 +6,12 @@
  * the theme's `mdxr_*` query parameters. Transport lives in network.ts, parsing in
  * parsers.ts, the advanced search form in forms.ts; this file wires them to the 0.9 API.
  *
- * NOTE (chapter images): the chapter CDN (cdn.madaradex.org) is guarded by the site's
- * Turnstile image-protection plugin. Its URLs are read from `data-mdx-protected-src` and
- * returned; getChapterDetails probes the first page and, when the CDN refuses it, runs the
- * plugin's own authorization flow (imageAuth.ts) inside a web view to obtain the per-chapter
- * `mdx_ready` grant. Only if that fails does the user get a CloudflareError pointing at the
- * settings bypass row. Everything else (metadata, chapters, search, home) is unaffected.
+ * NOTE (chapter images): new chapter pages have no usable image URLs. readerAccess.ts reads
+ * the site's reader config and claim, performs the signed challenge/grant exchange in a
+ * web view when needed for Turnstile, and keeps the per-chapter grant. network.ts serves
+ * scheme 8 same-origin cached cipher pages with a signed key POST and AES-GCM decryption,
+ * falling back to a signed direct image when cached delivery is unavailable. Everything
+ * else (metadata, chapters, search, home) is unaffected.
  */
 
 import {
@@ -345,7 +345,8 @@ export class MadaraDexExtension implements ExtensionImpl<typeof MadaraDexConfig>
 
     // Older chapter pages still list plain image URLs; the 2026-12 reader pages do not,
     // so those go through the site's signed access exchange (readerAccess.ts). The pages
-    // returned there are cipher URLs that network.ts decrypts for the app's image loader.
+    // returned there may be cached cipher URLs or signed direct image URLs; network.ts
+    // decrypts the former and falls back to the latter for the app's image loader.
     const legacyPages = parseChapterPages($);
     if (legacyPages.length > 0) {
       return { id: chapterId, mangaId: resolved.mangaId, pages: legacyPages };

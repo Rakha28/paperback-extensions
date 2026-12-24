@@ -27,6 +27,14 @@ import {
   POST_ID as MADARADEX_POST_ID,
   HTML_CANONICAL_POST_ID as MADARADEX_HTML_CANONICAL_POST_ID,
   NO_SLUG_POST_ID as MADARADEX_NO_SLUG_POST_ID,
+  READER_PAGES as MADARADEX_READER_PAGES,
+  READER_GRANT as MADARADEX_READER_GRANT,
+  READER_REVISION as MADARADEX_READER_REVISION,
+  READER_REVISION_PROOF as MADARADEX_READER_REVISION_PROOF,
+  READER_CACHE_TICKETS as MADARADEX_READER_CACHE_TICKETS,
+  READER_SERVER_TIME as MADARADEX_READER_SERVER_TIME,
+  READER_EXPIRES_AT as MADARADEX_READER_EXPIRES_AT,
+  READER_CHALLENGE as MADARADEX_READER_CHALLENGE,
 } from "./madaradex-mock.mjs";
 import {
   createWebtoonXYZHandlers,
@@ -38,11 +46,30 @@ import {
 // Expected values, typed from the captured fixtures / recon (independent of src/).
 // ---------------------------------------------------------------------------
 
-// The 2026-12 reader serves pages only through its signed cipher endpoint.
-const MADARADEX_PAGES = [
-  "https://cdn.madaradex.org/mdx-reader-cipher/v1/manga_6883c2688d44f/chapter-1/0001.webp?mdx_asset=r7.ct-1",
-  "https://cdn.madaradex.org/mdx-reader-cipher/v1/manga_6883c2688d44f/chapter-1/0002.webp?mdx_asset=r7.ct-2",
-];
+// Scheme 8 serves pages through the same-origin cipher endpoint with a 32-char asset token.
+const MADARADEX_PAGES = MADARADEX_READER_PAGES.map(
+  ([path], index) =>
+    "https://madaradex.org/mdx-reader-cipher/v1/" +
+    path.slice("/mdx-reader-image/".length) +
+    "?mdx_asset=" + MADARADEX_READER_REVISION + "." + MADARADEX_READER_CACHE_TICKETS[index],
+);
+const madaradexReaderGrant = (omitCipher = false) => {
+  const data = {
+    grant: MADARADEX_READER_GRANT,
+    scheme: 8,
+    serverTime: MADARADEX_READER_SERVER_TIME,
+    expiresAt: MADARADEX_READER_EXPIRES_AT,
+    pages: MADARADEX_READER_PAGES,
+  };
+  if (!omitCipher) {
+    data.cipher = {
+      revision: MADARADEX_READER_REVISION,
+      revisionProof: MADARADEX_READER_REVISION_PROOF,
+      tickets: MADARADEX_READER_CACHE_TICKETS,
+    };
+  }
+  return data;
+};
 
 // .recon/live/madaradex_detail.html: [data-term-group='genres'] a.mdxr-detail-term
 const MADARADEX_GENRES = ["Drama", "Fantasy", "Harem", "Mature", "School Life", "Supernatural"];
@@ -1158,10 +1185,13 @@ export async function verifyMadaraDex(bundlePath) {
           const html = String(turnstile[0].source.html);
           assertIncludes(html, "0x4AAAAAAGNLR_CpM-A7cc8i", "the page must render the site's Turnstile widget");
           assertIncludes(html, '"cData":"', "the widget must bind a client-data hash");
+          assertIncludes(html, "execution: 'execute'", "the scheme 8 widget must use explicit execution");
+          assertIncludes(html, "window.turnstile.execute(widget)", "the widget must be started explicitly");
           return grant.token;
         });
 
         await checkAsync("MadaraDex: a page key is signed and the cipher bytes decrypt to the image", async () => {
+          ext.jar.record([{ name: "mdx_ready", value: "8.harness-session", domain: "madaradex.org", path: "/" }]);
           const [, data] = await runtime.Application.scheduleRequest({ url: chapterDetails.pages[0], method: "GET" });
           const bytes = new Uint8Array(data);
           assertEqual(bytes.length, 34, "decrypted image length");
@@ -1169,22 +1199,158 @@ export async function verifyMadaraDex(bundlePath) {
 
           const key = fixture.state.reader.key.at(-1);
           assert(key, "the page key request was never made");
-          assertEqual(key.grant, "6.harness-grant-id", "the key request must carry the grant");
-          assertEqual(key.asset, "r7.ct-1", "the key request must carry the per-page asset");
-          assertEqual(key.revision, "proof-r7", "the key request must carry the revision proof");
+          assertEqual(key.grant, MADARADEX_READER_GRANT, "the key request must carry the grant");
+          assertEqual(
+            key.asset,
+            MADARADEX_READER_REVISION + "." + MADARADEX_READER_CACHE_TICKETS[0],
+            "the key request must carry the per-page asset",
+          );
+          assertEqual(key.revision, MADARADEX_READER_REVISION_PROOF, "the key request must carry the revision proof");
           assertEqual(key.proof.split(".").length, 4, "the proof is <timestamp>.<nonce>.<ticket>.<signature>");
+          assertEqual(key.proofValid, true, "the cached key proof must use reader-cipher-key-v1 and include the asset");
           assertIncludes(key.referer, "/title/wireless-onahole/chapter129/", "the key request must come from the chapter page");
 
           const cipherRequest = runtime.requests.filter((request) => request.url === chapterDetails.pages[0]).pop();
           assert(cipherRequest, "the cipher page was never requested");
           const cookieHeader = String(cipherRequest.headers.cookie ?? cipherRequest.headers.Cookie ?? "");
-          assert(
-            !/mdx_ready|cf_clearance/.test(cookieHeader),
-            "the site session must not travel to the CDN: " + JSON.stringify(cipherRequest.headers),
+          assertIncludes(cookieHeader, "mdx_ready=8.harness-session", "the same-origin cipher GET must use the site session");
+          const keyRequest = runtime.requests
+            .filter((request) => request.method === "POST" && request.url.indexOf("https://madaradex.org/mdx-reader-image/") === 0)
+            .pop();
+          assert(keyRequest, "the signed page-key POST was never made");
+          assertIncludes(
+            String(keyRequest.headers.cookie ?? keyRequest.headers.Cookie ?? ""),
+            "mdx_ready=8.harness-session",
+            "the same-origin page-key POST must use the site session",
           );
 
           for (const cookie of ext.cookieStorage.cookies) ext.cookieStorage.deleteCookie(cookie);
           ext.jar.clear();
+          return bytes.length;
+        });
+
+        // The fixture grants share image paths across chapters. Exercise cached fallback before
+        // the direct-only grant below, so its findReaderPage entry cannot shadow the key URL.
+        await checkAsync("MadaraDex: cached delivery failure falls back to a signed direct image", async () => {
+          const imagesBefore = fixture.state.reader.image.length;
+          const keysBefore = fixture.state.reader.key.length;
+          fixture.state.reader.badKey = true;
+          let bytes = new Uint8Array(0);
+          try {
+            const [, data] = await runtime.Application.scheduleRequest({ url: chapterDetails.pages[1], method: "GET" });
+            bytes = new Uint8Array(data);
+          } finally {
+            fixture.state.reader.badKey = false;
+            for (const cookie of ext.cookieStorage.cookies) ext.cookieStorage.deleteCookie(cookie);
+            ext.jar.clear();
+          }
+          assertEqual(bytes.length, 34, "fallback image length");
+          assertEqual(String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]), "RIFF", "fallback image bytes");
+          assertEqual(fixture.state.reader.key.length, keysBefore + 1, "the cached key request should happen before fallback");
+          assertEqual(fixture.state.reader.key.at(-1).proofValid, true, "the cached key proof should be valid");
+          assertEqual(fixture.state.reader.image.length, imagesBefore + 1, "the fallback signed image should be requested");
+          const signed = fixture.state.reader.image.at(-1);
+          assertEqual(signed.proofValid, true, "the fallback proof must use reader-image-v1 without a cipher asset");
+          assertEqual(signed.asset, "", "fallback must not send a cipher asset");
+          assertEqual(signed.revision, "", "fallback must not send a cipher revision");
+          return bytes.length;
+        });
+
+        await checkAsync("MadaraDex: an unavailable cipher cache falls back to the signed direct image", async () => {
+          const imagesBefore = fixture.state.reader.image.length;
+          const keysBefore = fixture.state.reader.key.length;
+          fixture.state.reader.cipherStatus = 404;
+          let bytes = new Uint8Array(0);
+          try {
+            const [, data] = await runtime.Application.scheduleRequest({ url: chapterDetails.pages[1], method: "GET" });
+            bytes = new Uint8Array(data);
+          } finally {
+            fixture.state.reader.cipherStatus = 0;
+            for (const cookie of ext.cookieStorage.cookies) ext.cookieStorage.deleteCookie(cookie);
+            ext.jar.clear();
+          }
+          assertEqual(bytes.length, 34, "direct fallback image length");
+          assertEqual(String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]), "RIFF", "direct fallback image bytes");
+          assertEqual(fixture.state.reader.key.length, keysBefore, "a missing cipher body must not request a page key");
+          assertEqual(fixture.state.reader.image.length, imagesBefore + 1, "the signed direct image should be requested");
+          const signed = fixture.state.reader.image.at(-1);
+          assertEqual(signed.proofValid, true, "the cache-miss proof must use reader-image-v1 without an asset");
+          assertEqual(signed.asset, "", "cache miss must not send a cipher asset");
+          assertEqual(signed.revision, "", "cache miss must not send a cipher revision");
+          return bytes.length;
+        });
+
+        await checkAsync("MadaraDex: a rate-limited page key is not bypassed with a direct image request", async () => {
+          const imagesBefore = fixture.state.reader.image.length;
+          fixture.state.reader.keyStatus = 429;
+          let message = "";
+          try {
+            await runtime.Application.scheduleRequest({ url: chapterDetails.pages[1], method: "GET" });
+          } catch (error) {
+            message = String(error?.message ?? error);
+          } finally {
+            fixture.state.reader.keyStatus = 0;
+            for (const cookie of ext.cookieStorage.cookies) ext.cookieStorage.deleteCookie(cookie);
+            ext.jar.clear();
+          }
+          assertIncludes(message, "rate limiting", "a 429 page-key response must surface as rate limiting");
+          assertIncludes(message, "429", "the rate-limit error should retain its HTTP status");
+          assertEqual(fixture.state.reader.image.length, imagesBefore, "rate limiting must not trigger extra signed image traffic");
+          return message.length;
+        });
+
+        await checkAsync("MadaraDex: a rate-limited cached response is not bypassed with a direct image request", async () => {
+          const imagesBefore = fixture.state.reader.image.length;
+          fixture.state.reader.cipherStatus = 429;
+          let message = "";
+          try {
+            await runtime.Application.scheduleRequest({ url: chapterDetails.pages[1], method: "GET" });
+          } catch (error) {
+            message = String(error?.message ?? error);
+          } finally {
+            fixture.state.reader.cipherStatus = 0;
+            for (const cookie of ext.cookieStorage.cookies) ext.cookieStorage.deleteCookie(cookie);
+            ext.jar.clear();
+          }
+          assertIncludes(message, "rate limiting", "a 429 cached GET must surface as rate limiting");
+          assertIncludes(message, "429", "the rate-limit error should retain its HTTP status");
+          assertEqual(fixture.state.reader.image.length, imagesBefore, "rate limiting must not trigger extra signed image traffic");
+          return message.length;
+        });
+
+        await checkAsync("MadaraDex: without cipher data the reader uses signed direct images", async () => {
+          const originalWebView = runtime.Application.executeInWebView;
+          runtime.Application.executeInWebView = async (context) => {
+            const html = String(context.source.html ?? "");
+            if (html.indexOf("MadaraDex entropy") !== -1) return { result: "ab".repeat(32), storage: { cookies: [] } };
+            return { result: "mdx-token:harness-reader-token", storage: { cookies: [] } };
+          };
+          fixture.state.reader.omitCipher = true;
+          let details = null;
+          try {
+            details = await ext.getChapterDetails({ ...chapters[0], chapterId: "chapter133" });
+          } finally {
+            runtime.Application.executeInWebView = originalWebView;
+            fixture.state.reader.omitCipher = false;
+            for (const cookie of ext.cookieStorage.cookies) ext.cookieStorage.deleteCookie(cookie);
+            ext.jar.clear();
+          }
+          assert(details, "the chapter without cipher data produced no pages");
+          const expected = MADARADEX_READER_PAGES.map(([path]) => "https://madaradex.org" + path);
+          assertEqual(JSON.stringify(details.pages), JSON.stringify(expected), "direct signed page URLs");
+          const before = fixture.state.reader.image.length;
+          const [, data] = await runtime.Application.scheduleRequest({ url: details.pages[0], method: "GET" });
+          const bytes = new Uint8Array(data);
+          assertEqual(bytes.length, 34, "direct signed image length");
+          assertEqual(String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]), "RIFF", "direct signed image bytes");
+          assertEqual(fixture.state.reader.image.length, before + 1, "the signed image request was not recorded");
+          const signed = fixture.state.reader.image.at(-1);
+          assertEqual(signed.asset, "", "a direct image proof must not send a cipher asset");
+          assertEqual(signed.revision, "", "a direct image proof must not send a cipher revision");
+          assertEqual(signed.proof.split(".").length, 4, "the direct proof is <timestamp>.<nonce>.<ticket>.<signature>");
+          assertEqual(signed.proofValid, true, "the direct proof must use reader-image-v1 without a cipher asset");
+          assertEqual(signed.grant, MADARADEX_READER_GRANT, "the direct image must carry the grant");
+          assert(fixture.state.reader.key.length > 0, "the cached page key request should still have happened earlier");
           return bytes.length;
         });
 
@@ -1195,17 +1361,7 @@ export async function verifyMadaraDex(bundlePath) {
           headers: { "content-type": "text/html" },
           body: "<html><head><title>403 Forbidden</title></head><body><center><h1>403 Forbidden</h1></center><hr><center>openresty</center></body></html>",
         });
-        const webViewGrantBody = {
-          grant: "6.harness-grant-id",
-          scheme: 6,
-          serverTime: 1700000000,
-          expiresAt: 1900000000,
-          pages: [
-            ["https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/0001.webp", "ticket-1"],
-            ["https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/0002.webp", "ticket-2"],
-          ],
-          cipher: { revision: "r7", revisionProof: "proof-r7", tickets: ["ct-1", "ct-2"] },
-        };
+        const webViewGrantBody = madaradexReaderGrant();
 
         await checkAsync("MadaraDex: a refused client falls back to the exchange from the site origin", async () => {
           // The live origin answers 403 `openresty` to the app's HTTP client, so the test refuses
@@ -1214,17 +1370,7 @@ export async function verifyMadaraDex(bundlePath) {
           fixture.handlers.unshift(guard);
           const stub = runtime.Application.executeInWebView;
           const exchanges = [];
-          const grantBody = {
-            grant: "6.harness-grant-id",
-            scheme: 6,
-            serverTime: 1700000000,
-            expiresAt: 1900000000,
-            pages: [
-              ["https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/0001.webp", "ticket-1"],
-              ["https://cdn.madaradex.org/manga_6883c2688d44f/chapter-1/0002.webp", "ticket-2"],
-            ],
-            cipher: { revision: "r7", revisionProof: "proof-r7", tickets: ["ct-1", "ct-2"] },
-          };
+          const grantBody = madaradexReaderGrant();
           runtime.Application.executeInWebView = async (context) => {
             const html = String(context.source.html ?? "");
             const inject = String(context.inject ?? "");
@@ -1234,7 +1380,7 @@ export async function verifyMadaraDex(bundlePath) {
               const isGrant = inject.indexOf("reader_step=grant") !== -1;
               const payload = isGrant
                 ? { success: true, data: grantBody }
-                : { success: true, data: { turnstileRequired: true, challenge: "harness-reader-challenge", scheme: "6" } };
+                : { success: true, data: { turnstileRequired: true, challenge: MADARADEX_READER_CHALLENGE, scheme: "8" } };
               return {
                 result: JSON.stringify({ status: 200, contentType: "application/json", body: JSON.stringify(payload) }),
                 storage: { cookies: [] },
@@ -1282,7 +1428,7 @@ export async function verifyMadaraDex(bundlePath) {
             const isGrant = inject.indexOf("reader_step=grant") !== -1;
             const payload = isGrant
               ? { success: true, data: webViewGrantBody }
-              : { success: true, data: { turnstileRequired: true, challenge: "harness-reader-challenge", scheme: "6" } };
+              : { success: true, data: { turnstileRequired: true, challenge: MADARADEX_READER_CHALLENGE, scheme: "8" } };
             const encoded = encodeURIComponent(
               JSON.stringify({ status: 200, contentType: "application/json", body: JSON.stringify(payload) }),
             );
@@ -1541,14 +1687,14 @@ export async function verifyMadaraDex(bundlePath) {
 
   await assertCloudflareError(bundlePath, "MadaraDex", (extension) => extension.getMangaDetails("wireless-onahole"));
 
-  // Image protection: when the guarded CDN refuses the page image (403), the extension must throw
-  // CloudflareError so the app can open the chapter page web view (recon dossier MADARADEX section).
+  // Image protection: when the guarded reader key endpoint refuses the page (403), the extension
+  // must throw CloudflareError so the app can open the chapter web view.
   const cdnFixture = createMadaraDexHandlers();
   const cdnRuntime = createRuntime({
     handlers: [
       {
-        name: "cdn-403",
-        match: (req) => req.url.indexOf("https://cdn.madaradex.org/") === 0,
+        name: "reader-key-403",
+        match: (req) => req.url.indexOf("https://madaradex.org/mdx-reader-image/") === 0,
         status: 403,
         headers: { "Content-Type": "text/html" },
         body: "<html><body>cdn blocked</body></html>",
@@ -1571,14 +1717,14 @@ export async function verifyMadaraDex(bundlePath) {
     cdnLoaded = null;
   }
   if (cdnLoaded) {
-    await checkAsync("MadaraDex: guarded CDN image 403 maps to CloudflareError", async () => {
+    await checkAsync("MadaraDex: guarded reader key 403 maps to CloudflareError", async () => {
       const loadedDetails = await cdnLoaded.extension.getMangaDetails("wireless-onahole");
       const loadedChapters = await cdnLoaded.extension.getChapters(loadedDetails);
       const loadedChapter = await cdnLoaded.extension.getChapterDetails(loadedChapters[0]);
       assert(loadedChapter.pages.length > 0, "the reader must still return the granted pages");
       let caught = null;
       try {
-        // The app's image loader issues this request; the CDN answers 403 for the page key.
+        // The app's image loader issues this request; the reader key endpoint answers 403.
         await cdnRuntime.Application.scheduleRequest({ url: loadedChapter.pages[0], method: "GET" });
       } catch (error) {
         caught = error;

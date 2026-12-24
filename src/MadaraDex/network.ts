@@ -11,7 +11,7 @@ import {
 import * as cheerio from "cheerio";
 import type { CheerioAPI } from "cheerio";
 import { DOMAIN, IMAGE_AUTH_COOKIE, LAST_CHAPTER_URL_STATE_KEY } from "./models";
-import { decryptReaderPage, findReaderPage } from "./readerAccess";
+import { findReaderPage, resolveReaderPage, signedReaderHeaders } from "./readerAccess";
 import { slugFromTitleUrl } from "./parsers";
 import { BypassCookieJar } from "./bypassCookies";
 
@@ -66,19 +66,21 @@ export class MadaraDexInterceptor extends PaperbackInterceptor {
   override async interceptRequest(request: Request): Promise<Request> {
     const headers: Record<string, string> = { ...(request.headers ?? {}) };
 
-    // Reader cipher requests: signed per page, same-origin, and the site session must not
-    // travel to the CDN.
+    // Reader requests are same-origin (scheme 8): carry the site session and add any
+    // signed headers that the app's image loader does not add itself.
     const readerPage = findReaderPage(request.url);
     if (readerPage !== undefined) {
-      // The cipher endpoint is the CDN: the site session (cf_clearance, mdx_ready) must not
-      // travel with the page request, only the signed headers built for it.
+      if (readerPage.asset === "") {
+        for (const [name, value] of Object.entries(await signedReaderHeaders(readerPage, false))) {
+          setHeader(headers, name, value);
+        }
+      }
       setHeader(headers, "referer", readerPage.chapterUrl);
       setHeader(headers, "sec-fetch-mode", "same-origin");
       setHeader(headers, "accept", IMAGE_ACCEPT);
-      delete headers.cookie;
-      delete headers.Cookie;
+      if (!hasHeader(headers, "user-agent")) setHeader(headers, "user-agent", await Application.getDefaultUserAgent());
       request.headers = headers;
-      request.cookies = {};
+      this.jar.attach(request);
       return request;
     }
 
@@ -113,16 +115,25 @@ export class MadaraDexInterceptor extends PaperbackInterceptor {
     // them means the next chapter does not need a new bypass.
     this.jar.capture(response);
 
-    // Reader cipher page: decrypt it here so the app's image loader receives an image.
+    // Reader page: validate a direct image, or decrypt/cache-fetch it here so the app's
+    // image loader receives a plain image.
     const readerPage = findReaderPage(request.url);
     if (readerPage !== undefined) {
+      // Cached delivery may answer 404/405; scheme 8 then falls back to the signed image.
+      // Direct image URLs still surface a challenge or a broken endpoint as before.
+      if (readerPage.asset !== "") {
+        if (response.status === 429) {
+          throw new Error("MadaraDex reader: the site is rate limiting cached pages (HTTP 429); retry shortly.");
+        }
+        return resolveReaderPage(readerPage, response, data);
+      }
       if (isCloudflareStatus(response.status)) {
         throw cloudflareBypassError(`HTTP ${response.status} while reading a page`, readerPage.chapterUrl);
       }
       if (response.status !== 200) {
         throw new Error(`MadaraDex reader: the cipher endpoint answered HTTP ${response.status}.`);
       }
-      return decryptReaderPage(readerPage, data);
+      return resolveReaderPage(readerPage, response, data);
     }
 
     // The CDN answers 403 when the Turnstile grant is missing or expired. Surface it
@@ -245,4 +256,3 @@ export function slugFromResolvedPage(document: HtmlDocument): string {
   }
   return "";
 }
-
