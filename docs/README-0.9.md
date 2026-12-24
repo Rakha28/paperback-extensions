@@ -2,7 +2,7 @@
 
 These notes cover the original six native Paperback **0.9** sources:
 **HiperDex**, **MadaraDex**, **ManhwaToon**, **WebtoonXYZ**, **Mangahub** and **McReader**.
-**NovelBuddy** was added later as the seventh source. See the root [README.md](../README.md) for install/build/verify instructions, the feature table and its notes.
+**NovelBuddy** was added later as the seventh source, and **ToonTop** as the eighth (the recommended MadaraDex fallback). See the root [README.md](../README.md) for install/build/verify instructions, the feature table and its notes.
 
 This file replaces the original Mangahub+McReader port note. It records how the three 2026 site changes were
 handled and the limits of the verification.
@@ -90,6 +90,43 @@ What the port has to know, all measured on the live site:
 
 The extension declares CHAPTER/SEARCH/DISCOVER only — no Cloudflare intents, no settings form, no web view —
 because nothing on the read path needs them.
+
+## ToonTop: the recommended MadaraDex fallback (1.0.0, 2026-12-24)
+
+MadaraDex's reader cannot pass its interactive Turnstile, so the catalogue was first re-homed to ManhwaToon
+(2026-12-13). ToonTop (https://toontop.io) is now the recommended replacement: its live JSON API returns the
+same adult titles — the title search for "new town" returns *New Town Massage*, which resolves to 40 chapters
+and 18 page images — and every read path was exercised against the live site with the built bundle.
+
+What the port has to know, all measured on the live site on 2026-12-24:
+
+- The site is Next.js. `/home` embeds `"buildId":"…"`, and data lives at `/_next/data/<buildId>/<path>.json`
+  (`latest.json`, `search.json?q=&page=`, `genres/<slug>.json?sort=&page=`, title and chapter routes). A stale
+  build id answers 404 and is refreshed from `/home` once.
+- Bare title/chapter slugs answer `pageProps.__N_REDIRECT` to `/titles/<hsid>-<slug>` (titles) and
+  `/titles/<hsid>-<slug>/<chapterHsid>-<slug>` (chapters); the extension follows the redirect in the same build.
+- Title props carry `initialManga` + `mangaHsid` but only a truncated chapter list; the full list is
+  `GET https://api.toontop.io/titles/<mangaHsid>/chapters` (`data.chapters[]`). Chapter ids are the `chapter-<n>`
+  slugs (the hsid-prefixed URL segment 404s as a page route), and `number` on the feed is a running index, so
+  `chapNum` is read from the chapter name first and the slug second. Newest first, `sortingIndex = total - index`.
+- Chapter page props carry `initialChapter.pages[].url` (or `images[]`); page images live on `tb.ttfiles.site`,
+  covers on `rx.toontop.io`. Both CDNs answer 403 to a bare request and 200 `image/webp` only with
+  `Referer: https://toontop.io/`, which the interceptor pins on every request together with the app User-Agent.
+- Home rails come from `api.toontop.io/titles/home?sections=hero,trending,popular,rising,top_update` in
+  snake_case (`is_adult`, `stats.chapters_count`, `bookmarks_count`), while listing rows are camelCase
+  (`isAdult`, `stats.dayViews`, `updatedAt`). Top Today / Top Week / Top Month / Top Rated / Most Bookmarked are
+  ranked locally from six pages of `latest.json` plus those rails (10-minute pool cache), because no listing
+  endpoint sorts by views or bookmarks.
+- Search by title uses `search.json` (paged, cannot be combined with a genre); an empty title browses
+  `latest.json` or `genres/<slug>.json` with the `latest` / `popular` / `views` / `rating` sort option. The
+  advanced form is a single-select genre picker over the 71 genres embedded in `latest.json`.
+- The extension declares CHAPTER/SEARCH/DISCOVER and CLOUDFLARE_BYPASS_PROVIDING. No challenge was seen live;
+  a `cf-mitigated: challenge` reply (or a 403/503 challenge page) raises `CloudflareError`, and
+  `cloudflareBypassCompleted` stores returned cookies. It ships no settings row or web view.
+
+`src/ToonTop/` is adapted from kitty-extensions-0.9 `src/ToonTop` (Copyright © 2026 kittycatgit,
+GPL-3.0-or-later, commit 24b0cd7a) and each file keeps that SPDX/copyright notice. Offline coverage lives in
+`tools/verify/toontop-tests.mjs` + `fixtures-toontop.mjs` and is wired into `tools/verify/run-verify.mjs`.
 
 ## MadaraDex chapter-image caveat
 

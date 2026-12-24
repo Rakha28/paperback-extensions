@@ -1,7 +1,7 @@
 # Paperback 0.9 extensions
 
 Native [Paperback](https://paperback.moe) **0.9** extensions (TypeScript, `@paperback/types` 1.0.0-alpha.95),
-maintained by **Rakha28**. This repository carries the TypeScript sources for seven sources; the installable
+maintained by **Rakha28**. This repository carries the TypeScript sources for eight sources; the installable
 repository is built by CI and served from the `gh-pages` branch.
 
 ## Install in the Paperback app
@@ -21,7 +21,7 @@ Deep link:
 paperback://addRepo?displayName=Paperback%20Extensions%20(0.9)&url=https%3A%2F%2Frakha28.github.io%2Fpaperback-extensions
 ```
 
-Then install any of the seven sources from the repository.
+Then install any of the eight sources from the repository.
 
 The repository root is served from the `gh-pages` branch (built bundles: `versioning.json`, `index.html`,
 `<Extension>/index.js`, `<Extension>/info.json`, `<Extension>/static/`).
@@ -31,15 +31,17 @@ The repository root is served from the `gh-pages` branch (built bundles: `versio
 | Extension | Site | Version | Notes |
 | --- | --- | --- | --- |
 | **HiperDex** | https://hiperdex.com (also served on hiperdex.tv) | 3.3.9 | New client-rendered tRPC SPA; accepts 0.8-era chapter ids |
-| **MadaraDex** | https://madaradex.org | 3.4.14 | Custom `madaradex-reader` Madara theme; signs the site's reader protocol, but the site now demands an interactive Cloudflare Turnstile on every chapter grant the app cannot pass — read the same titles on **ManhwaToon** |
-| **ManhwaToon** | https://www.manhwatoon.com | 1.0.0 | Madara-Ember theme, no challenge on the reader; slug-scoped chapter lists, plain `data-src` page images behind a Referer-gated CDN |
+| **MadaraDex** | https://madaradex.org | 3.4.14 | Custom `madaradex-reader` Madara theme; signs the site's reader protocol, but the site now demands an interactive Cloudflare Turnstile on every chapter grant the app cannot pass — read the same titles on **ToonTop** (recommended fallback) |
+| **ToonTop** | https://toontop.io | 1.0.0 | **Recommended MadaraDex fallback.** Next.js data routes + JSON API: full chapter feed, home rails, local Top Today/Week/Month/Rated/Bookmarked rankings, genre search and 71 genres; page images on a Referer-gated CDN |
+| **ManhwaToon** | https://www.manhwatoon.com | 1.0.0 | Madara-Ember theme, no challenge on the reader; slug-scoped chapter lists, plain `data-src` page images behind a Referer-gated CDN (kept as a second fallback)
 | **WebtoonXYZ** | https://www.webtoon.xyz | 3.4.2 | Standard WordPress Madara theme; Cloudflare check passed from Settings in the extension's own web view |
 | **Mangahub** | https://mangahub.io | 3.2.4 | GraphQL + `enc:v1` AES-GCM chapter decryption |
 | **McReader** | https://mcreader.net | 2.2.2 | Cheerio scraping; JSON `/browse-comics/data/` grid, site filters and sorting options |
 | **NovelBuddy** | https://novelbuddy.me | 1.0.0 | Novel reader: JSON API, completed titles, search and advanced filters, sanitized XHTML chapter bodies |
 
-All seven provide chapter lists (newest first), chapter content, search and discover sections. The five
-Cloudflare-protected ones also provide a bypass: 403/503 raises `CloudflareError`, and every source exposes a Cloudflare bypass section under
+All eight provide chapter lists (newest first), chapter content, search and discover sections. The five
+Cloudflare-protected ones (HiperDex, MadaraDex, WebtoonXYZ, Mangahub and McReader) also provide a bypass: 403/503 raises
+`CloudflareError`, and every source exposes a Cloudflare bypass section under
 **Settings > Extensions > <name>** with a **Pass the check now** button. The button runs the site in the extension's
 own `Application.executeInWebView` (`src/<name>/bypassWebView.ts`), keeps the cookies it returns, and reports how
 many are held. The app's own `WebViewRow` is not used: on device the script the app injects into that sheet throws
@@ -47,7 +49,9 @@ many are held. The app's own `WebViewRow` is not used: on device the script the 
 also keeps its own copy of the bypass cookies in application state, so requests still carry the clearance when the
 app's cookie store drops it. WebtoonXYZ additionally solves the challenge automatically: on a 403/503 or an
 interstitial served with 200 it runs the page in the web view, stores the `cf_clearance` it gets back, replays the
-request once, and only raises the prompt when that fails.
+request once, and only raises the prompt when that fails. **ToonTop** also declares the Cloudflare bypass intent and
+keeps bypass cookies the app returns, but live probes on 2026-12-24 met no challenge, so it ships no settings row or
+web view of its own; a `cf-mitigated: challenge` reply (or a 403/503 challenge page) still raises `CloudflareError`.
 
 **HiperDex** — the site was relaunched as a client-rendered SPA with no server HTML; everything is read from
 its own tRPC API (`GET /api/trpc/<procedure>` with the site's build-time `x-cfg-auth` key, superjson framing).
@@ -60,12 +64,30 @@ longer work. Detail metadata comes from the theme's data attributes, the chapter
 (`/title/<slug>/ajax/chapters/?mdxr_chapter_page=N`), the index/search use `mdxr_*` query parameters, and home
 has Hot Popular / New / Latest updates shelves.
 
+**ToonTop** — the recommended replacement for the MadaraDex reader, and a maintained Paperback 0.9 source
+in its own right. The site is a Next.js app: `/home` embeds a `buildId`, page data lives at
+`/_next/data/<buildId>/<path>.json` (latest, search, genre listings, titles, chapters), and a stale build id is
+refreshed once after a 404. Bare title/chapter slugs answer `pageProps.__N_REDIRECT` to the canonical
+`/titles/<hsid>-<slug>` routes, which are followed. Discover has the API-driven home rails (Featured, Trending,
+Popular, Rising, Top Updates), locally ranked Top Today / Top Week / Top Month / Top Rated / Most Bookmarked rails,
+paged Latest Updates and a 71-entry Genres rail; search is the paged `search.json` route plus a single-genre picker
+with four sorting options. The page props embed a truncated chapter list, so the full list is read from
+`api.toontop.io/titles/<mangaHsid>/chapters`; chapter ids are the `chapter-<n>` slugs, numbers are read from the
+chapter names (the feed's `number` is a running index), and chapters are returned newest first with
+`sortingIndex` `total..1`. Chapter pages come from the title props' `pages[].url` (or `images[]` when present).
+Live-checked 2026-12-24: *New Town Massage* resolves to 40 chapters and 18 page images, and both the page images
+(`tb.ttfiles.site`) and covers (`rx.toontop.io`) load only with `Referer: https://toontop.io/`, which the
+interceptor pins on every request. The port is adapted from
+[kitty-extensions-0.9 `src/ToonTop`](https://github.com/kittycatgit/kitty-extensions-0.9/tree/main/src/ToonTop)
+(Copyright © 2026 kittycatgit, GPL-3.0-or-later, commit `24b0cd7a`). Each TypeScript file in `src/ToonTop/` carries an SPDX licence identifier and copyright notice, and `src/ToonTop/LICENSE` is the upstream GPL-3.0 text; the bundled `static/icon.png` is upstream's icon under the same licence. The rest of this repository is unchanged and carries no new licence.
+
 **ManhwaToon** — a Madara-Ember child theme with the reader left open: the chapter list is
 `POST /manhwa/<slug>/ajax/chapters/`, chapter pages carry plain `wp-manga-chapter-img` markup with the real URL in
 `data-src`, and search is the theme's own live-search action (`wp-manga-search-manga`). The image CDN answers 403
 unless the request carries a `manhwatoon.com` `Referer`, which the interceptor always sends. Home is parsed into
 Popular (featured), New Releases and Recently Updated (chapter updates) shelves. It holds the adult catalogue the
-MadaraDex reader can no longer open, including *New Town Massage*, *Love and Risk* and *Wireless Onahole*.
+MadaraDex reader can no longer open, including *New Town Massage*, *Love and Risk* and *Wireless Onahole*. It is kept
+as a second fallback now that **ToonTop** is the recommended MadaraDex replacement.
 
 **WebtoonXYZ** — still a standard WordPress Madara install: numeric post ids, `/read/<slug>/` paths, the
 `/read/<slug>/ajax/chapters` chapter list (with a server-rendered fallback), `div.page-break` page images and
@@ -115,6 +137,7 @@ bundles/
   HiperDex/   (index.js, info.json, static/icon.png)
   MadaraDex/  (index.js, info.json, static/icon.png)
   ManhwaToon/ (index.js, info.json, static/icon.png)
+  ToonTop/    (index.js, info.json, static/icon.png)
   WebtoonXYZ/ (index.js, info.json, static/icon.png)
   Mangahub/   (index.js, info.json, static/icon.png, static/placeholder.png)
   McReader/   (index.js, info.json, static/icon.png)
@@ -140,7 +163,7 @@ after the repository is refreshed.
 - **MadaraDex chapter images.** Reading on MadaraDex needs an interactive Cloudflare Turnstile (the site asks
   for it on every signed chapter grant, and a browser gets it too), which Paperback 0.9 has no way to show: its web
   view is offscreen and returns cookies only. The extension still lists, searches and opens title metadata; use
-  **ManhwaToon** for the same adult titles. Details of the signed reader follow.
+  **ToonTop** (recommended) or **ManhwaToon** for the same adult titles. Details of the signed reader follow.
 - **MadaraDex signed reader.** Since December 2026 the site serves chapter pages with `data-mdx-reader-*`
   markup and no usable `<img src>`; the old `mdx_ready` cookie flow is gone. `getChapterDetails` therefore
   exchanges a signed grant (`src/MadaraDex/readerAccess.ts`): it reads the reader config and chapter claim from the
@@ -150,6 +173,12 @@ after the repository is refreshed.
   which the returned key decrypts the AES-GCM payload. Image requests carry only those signed headers, never the
   site session. The Settings button stays as the manual fallback; metadata, chapter lists, search and home never
   depend on this.
+- **ToonTop CDN and build id.** `rx.toontop.io` covers and `tb.ttfiles.site` chapter pages answer 403 to a
+  bare request and 200 (`image/webp`) only with `Referer: https://toontop.io/`; the interceptor pins that Referer
+  and the app User-Agent on every request, image requests included. The Next.js build id changes on every deploy;
+  when a cached id starts answering 404 the extension re-reads `/home` once and retries the data route. There is
+  no settings form: a challenge raises `CloudflareError` and cookies returned through `cloudflareBypassCompleted`
+  are kept in the extension's cookie storage.
 - **ManhwaToon CDN.** `cdn.manhwatoon.com` rejects requests without a `manhwatoon.com` `Referer` (403),
   and an unknown path can come back as a 200 HTML "Page Not Found"; the interceptor pins the Referer on every
   request.
@@ -157,8 +186,12 @@ after the repository is refreshed.
   uses `hiperdex.com`. Change `DOMAIN` in `src/HiperDex/models.ts` if the canonical host changes.
 - **Live-site validation.** The development machine's DNS is unreliable, so MadaraDex and ManhwaToon were
   checked against their live pages over DoH-pinned requests; the other ports were verified against each site's own
-  current HTML (captured via archive/reader proxies) and, for HiperDex, its own client bundle. Live drift remains
-  the main residual risk.
+  current HTML (captured via archive/reader proxies) and, for HiperDex, its own client bundle. **ToonTop** was
+  checked live on 2026-12-24: its built bundle was loaded in the verifier VM with requests routed through real
+  HTTP — home rails, rankings, Latest Updates paging, the 71-genre rail, title search, genre search, the advanced
+  genre form, *New Town Massage* (40 chapters) and its 18 chapter pages, a second title with 108 chapters, and the
+  Referer-gated page image and cover (both 200 `image/webp`) all resolved. The offline fixture suite keeps that
+  flow deterministic; live drift remains the main residual risk.
 
 ## Author
 

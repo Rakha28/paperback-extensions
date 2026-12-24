@@ -3,6 +3,7 @@ import { summary } from "./runtime.mjs";
 import { verifyMangahub } from "./mangahub-tests.mjs";
 import { verifyMcReader } from "./mcreader-tests.mjs";
 import { verifyManhwaToon } from "./manhwatoon-tests.mjs";
+import { verifyToonTop } from "./toontop-tests.mjs";
 import { verifyNovelBuddy } from "./novelbuddy-tests.mjs";
 import { verifyHiperDex, verifyMadaraDex, verifyWebtoonXYZ } from "./ports-tests.mjs";
 import { verifyRuntimeCompatibility } from "./runtime-compat-tests.mjs";
@@ -25,6 +26,9 @@ await verifyMadaraDex(path.join(root, "bundles", "MadaraDex", "index.js"));
 
 console.log("\n=== ManhwaToon (bundles/ManhwaToon/index.js) ===");
 await verifyManhwaToon(path.join(root, "bundles", "ManhwaToon", "index.js"));
+
+console.log("\n=== ToonTop (bundles/ToonTop/index.js) ===");
+await verifyToonTop(path.join(root, "bundles", "ToonTop", "index.js"));
 
 console.log("\n=== WebtoonXYZ (bundles/WebtoonXYZ/index.js) ===");
 await verifyWebtoonXYZ(path.join(root, "bundles", "WebtoonXYZ", "index.js"));
