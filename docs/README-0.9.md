@@ -2,7 +2,7 @@
 
 These notes cover the original six native Paperback **0.9** sources:
 **HiperDex**, **MadaraDex**, **ManhwaToon**, **WebtoonXYZ**, **Mangahub** and **McReader**.
-**NovelBuddy** was added later as the seventh source, and **ToonTop** as the eighth (the recommended MadaraDex fallback). See the root [README.md](../README.md) for install/build/verify instructions, the feature table and its notes.
+**NovelBuddy** was added later as the seventh source, **ToonTop** as the eighth (the recommended MadaraDex fallback) and **ManhwaClub** as the ninth. See the root [README.md](../README.md) for install/build/verify instructions, the feature table and its notes.
 
 This file replaces the original Mangahub+McReader port note. It records how the three 2026 site changes were
 handled and the limits of the verification.
@@ -57,6 +57,8 @@ fixture routers:
 - a tRPC fixture router for HiperDex implementing the contract's procedures, framing (batch and non-batch);
 - mocks for the 0.8 Madara admin-ajax endpoints and for the MadaraDex CDN image probe, plus a ManhwaToon fixture
   (home rails, title page, `/ajax/chapters/`, chapter page, live-search JSON, Referer-gated CDN).
+  ManhwaClub is covered separately by `tools/verify/manhwaclub-tests.mjs` and `fixtures-manhwaclub.mjs` (title,
+  AJAX chapters, reader, four discover shelves, filters/paging, and the fallback/Cloudflare error paths).
 
 It asserts the 0.9 object graph, field mappings, newest-first chapters with real dates, absolute non-empty
 image URLs, discover pagination, advanced search round-trips, cookie storage and Cloudflare mapping.
@@ -127,6 +129,40 @@ What the port has to know, all measured on the live site on 2026-12-24:
 `src/ToonTop/` is adapted from kitty-extensions-0.9 `src/ToonTop` (Copyright © 2026 kittycatgit,
 GPL-3.0-or-later, commit 24b0cd7a) and each file keeps that SPDX/copyright notice. Offline coverage lives in
 `tools/verify/toontop-tests.mjs` + `fixtures-toontop.mjs` and is wired into `tools/verify/run-verify.mjs`.
+
+## ManhwaClub: the second adult-catalogue backup (1.0.0, 2026-12-25)
+
+ManhwaClub was added as a new extension after the Similarweb audience comparison put manhwaclub.net second
+behind the legacy toonily.me domain (which redirects to the already-supported ToonTop). It is a stock
+WordPress Madara site with an adult catalogue, including New Town Massage, Love and Risk, Wireless Onahole and
+Secret Class. It uses site slugs rather than WordPress post ids, so media and library entries are stable and
+simple. There was no fitting source in this repository to adapt, and the inkdex Madara base was not imported;
+`src/ManhwaClub/` is an original, self-contained port.
+
+- The title page has details, genres and an embedded-chapter fallback, but normally no chapter list;
+  `getChapters` sends an empty POST to `/manga/<slug>/ajax/chapters`. An empty reply, or a non-Cloudflare AJAX
+  failure, can fall back to the embedded list. That fallback is accepted only when it yields rows; otherwise
+  the original AJAX error is rethrown, so an outage never looks like an empty series. A Cloudflare challenge
+  is rethrown immediately and never triggers the fallback. Cloudflare detection needs `cf-mitigated: challenge`
+  or challenge markers on a 403/429/503 page; an ordinary 500/503 is a plain HTTP error.
+  Chapter rows are deduplicated and sorted newest first, with stable order for ties such as raw releases.
+- Chapter routes are `/manga/<slug>/<chapterId>/`; page images are read from `div.reading-content img` and
+  `img.wp-manga-chapter-img`, preferring lazy `data-src` attributes over placeholder `src`, trimming, resolving
+  relative URLs and dropping duplicates. A chapter page with no usable image errors with its URL.
+- Discover: Popular (Most Viewed), Trending, Latest Updates (chapter-update cards) and New Releases, each with
+  page tokens and a completed marker when the site has no next page. Search: title, genre and status
+  multi-selects, plus Best Match, Most Viewed, Trending and Newest sorting; paging preserves every filter.
+  The advanced form loads its checkboxes from the site's own form and caches them, showing loading/error states.
+- Every request pins the manhwaclub.net Referer and app User-Agent, replacing case variants so no duplicate
+  headers remain, and sends an image Accept value for image URLs or an HTML Accept value otherwise. The
+  source declares `CLOUDFLARE_BYPASS_PROVIDING` and stores clearance cookies the app returns through
+  `cloudflareBypassCompleted`; initial advanced-search selections are filtered to options the site actually
+  offers. No challenge was observed live, so it ships no settings row or web view of its own. The original
+  512px icon identifies the source; no third-party code or artwork was used. Live pages were captured through
+  a reader proxy on 2026-12-25 because the development machine's DNS blocks the site, so on-device live
+  validation is still unconfirmed. Offline coverage lives in `tools/verify/manhwaclub-tests.mjs` (64
+  checks) and is wired into `tools/verify/run-verify.mjs`, `repo-tests.mjs`
+  and `runtime-compat-tests.mjs`.
 
 ## MadaraDex chapter-image caveat
 

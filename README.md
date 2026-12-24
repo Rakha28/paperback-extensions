@@ -1,7 +1,7 @@
 # Paperback 0.9 extensions
 
 Native [Paperback](https://paperback.moe) **0.9** extensions (TypeScript, `@paperback/types` 1.0.0-alpha.95),
-maintained by **Rakha28**. This repository carries the TypeScript sources for eight sources; the installable
+maintained by **Rakha28**. This repository carries the TypeScript sources for nine sources; the installable
 repository is built by CI and served from the `gh-pages` branch.
 
 ## Install in the Paperback app
@@ -21,7 +21,7 @@ Deep link:
 paperback://addRepo?displayName=Paperback%20Extensions%20(0.9)&url=https%3A%2F%2Frakha28.github.io%2Fpaperback-extensions
 ```
 
-Then install any of the eight sources from the repository.
+Then install any of the nine sources from the repository.
 
 The repository root is served from the `gh-pages` branch (built bundles: `versioning.json`, `index.html`,
 `<Extension>/index.js`, `<Extension>/info.json`, `<Extension>/static/`).
@@ -34,12 +34,13 @@ The repository root is served from the `gh-pages` branch (built bundles: `versio
 | **MadaraDex** | https://madaradex.org | 3.4.15 | Custom `madaradex-reader` theme; scheme 8 signed reader, with the Turnstile widget executed in the app web view. If the widget demands a visible interaction, **ToonTop** is the fallback |
 | **ToonTop** | https://toontop.io | 1.0.0 | **Recommended MadaraDex fallback.** Next.js data routes + JSON API: full chapter feed, home rails, local Top Today/Week/Month/Rated/Bookmarked rankings, genre search and 71 genres; page images on a Referer-gated CDN |
 | **ManhwaToon** | https://www.manhwatoon.com | 1.0.0 | Madara-Ember theme, no challenge on the reader; slug-scoped chapter lists, plain `data-src` page images behind a Referer-gated CDN (kept as a second fallback)
+| **ManhwaClub** | https://manhwaclub.net | 1.0.0 | Adult WordPress Madara catalogue; AJAX chapter list, slug-scoped chapters, lazy page images, four discover shelves and paged title/genre/status search. Strongest backup to ToonTop from the audience comparison |
 | **WebtoonXYZ** | https://www.webtoon.xyz | 3.4.2 | Standard WordPress Madara theme; Cloudflare check passed from Settings in the extension's own web view |
 | **Mangahub** | https://mangahub.io | 3.2.4 | GraphQL + `enc:v1` AES-GCM chapter decryption |
 | **McReader** | https://mcreader.net | 2.2.2 | Cheerio scraping; JSON `/browse-comics/data/` grid, site filters and sorting options |
 | **NovelBuddy** | https://novelbuddy.me | 1.0.0 | Novel reader: JSON API, completed titles, search and advanced filters, sanitized XHTML chapter bodies |
 
-All eight provide chapter lists (newest first), chapter content, search and discover sections. The five
+All nine provide chapter lists (newest first), chapter content, search and discover sections. The five
 Cloudflare-protected ones (HiperDex, MadaraDex, WebtoonXYZ, Mangahub and McReader) also provide a bypass: 403/503 raises
 `CloudflareError`, and every source exposes a Cloudflare bypass section under
 **Settings > Extensions > <name>** with a **Pass the check now** button. The button runs the site in the extension's
@@ -49,9 +50,9 @@ many are held. The app's own `WebViewRow` is not used: on device the script the 
 also keeps its own copy of the bypass cookies in application state, so requests still carry the clearance when the
 app's cookie store drops it. WebtoonXYZ additionally solves the challenge automatically: on a 403/503 or an
 interstitial served with 200 it runs the page in the web view, stores the `cf_clearance` it gets back, replays the
-request once, and only raises the prompt when that fails. **ToonTop** also declares the Cloudflare bypass intent and
-keeps bypass cookies the app returns, but live probes on 2026-12-24 met no challenge, so it ships no settings row or
-web view of its own; a `cf-mitigated: challenge` reply (or a 403/503 challenge page) still raises `CloudflareError`.
+request once, and only raises the prompt when that fails. **ToonTop** and **ManhwaClub** also declare the Cloudflare bypass intent and
+keep bypass cookies the app returns, but live probes met no challenge on either site, so they ship no settings row or
+web view of their own; a `cf-mitigated: challenge` reply (or a 403/429/503 challenge page) still raises `CloudflareError`.
 
 **HiperDex** — the site was relaunched as a client-rendered SPA with no server HTML; everything is read from
 its own tRPC API (`GET /api/trpc/<procedure>` with the site's build-time `x-cfg-auth` key, superjson framing).
@@ -88,6 +89,24 @@ unless the request carries a `manhwatoon.com` `Referer`, which the interceptor a
 Popular (featured), New Releases and Recently Updated (chapter updates) shelves. It holds the adult catalogue the
 MadaraDex reader can no longer open, including *New Town Massage*, *Love and Risk* and *Wireless Onahole*. It is kept
 as a second fallback now that **ToonTop** is the recommended MadaraDex replacement.
+
+**ManhwaClub** — the strongest backup to ToonTop on the adult catalogue: an independent Similarweb audience
+comparison ranked manhwaclub.net second behind the redirecting legacy toonily.me domain (now ToonTop), and live
+(proxy) page checks found *New Town Massage*, *Love and Risk*, *Wireless Onahole* and *Secret Class* there.
+It is a standard WordPress Madara site, so this is an original source using its own markup: details and genre
+links come from the title page, chapters from an empty `POST /manga/<slug>/ajax/chapters`, chapters use `/manga/<slug>/<chapterId>/`, and
+reader images are read from `div.reading-content` with `data-src` preferred over placeholder `src` values.
+An empty response or a non-Cloudflare AJAX failure can fall back to server-rendered title-page chapters, but
+the fallback is only used when it yields rows: if the live-shaped chapterless page comes back instead, the
+original AJAX error is rethrown rather than presenting an empty series.
+Discover has Popular, Trending, Latest Updates and New Releases shelves; search supports a title, multi-select
+genres/statuses and Best Match, Most Viewed, Trending or Newest sorting. It sees no Cloudflare challenge in
+testing but declares `CLOUDFLARE_BYPASS_PROVIDING` and stores clearance cookies returned by the app's bypass
+flow. A `cf-mitigated: challenge` reply, or a 403/429/503 page with challenge markers, raises `CloudflareError`;
+an ordinary 500/503 is reported as a plain HTTP error instead of being blamed on Cloudflare. The interceptor
+pins the site `Referer` and app User-Agent, replacing header names case-insensitively, sends an image Accept
+header for image URLs, and calls no API outside manhwaclub.net.
+The icon is original artwork; the source carries no upstream licence.
 
 **WebtoonXYZ** — still a standard WordPress Madara install: numeric post ids, `/read/<slug>/` paths, the
 `/read/<slug>/ajax/chapters` chapter list (with a server-rendered fallback), `div.page-break` page images and
@@ -137,6 +156,7 @@ bundles/
   HiperDex/   (index.js, info.json, static/icon.png)
   MadaraDex/  (index.js, info.json, static/icon.png)
   ManhwaToon/ (index.js, info.json, static/icon.png)
+  ManhwaClub/ (index.js, info.json, static/icon.png)
   ToonTop/    (index.js, info.json, static/icon.png)
   WebtoonXYZ/ (index.js, info.json, static/icon.png)
   Mangahub/   (index.js, info.json, static/icon.png, static/placeholder.png)
@@ -183,6 +203,14 @@ after the repository is refreshed.
 - **ManhwaToon CDN.** `cdn.manhwatoon.com` rejects requests without a `manhwatoon.com` `Referer` (403),
   and an unknown path can come back as a 200 HTML "Page Not Found"; the interceptor pins the Referer on every
   request.
+- **ManhwaClub chapter requests.** The title page hides its chapter list when the AJAX endpoint is on, so
+  `getChapters` POSTs to `/manga/<slug>/ajax/chapters` and tries embedded title-page chapters only when the
+  reply is empty or the AJAX request failed without a Cloudflare challenge. The fallback is accepted only if
+  it yields rows; otherwise the original AJAX error is rethrown. A challenge (`cf-mitigated: challenge`, or
+  challenge markers on a 403/429/503 page) raises `CloudflareError` at once, while an ordinary 500/503 is
+  reported as a plain HTTP failure. The development machine's DNS blocked manhwaclub.net directly, so the fixtures
+  come from live pages fetched through a reader proxy on 2026-12-25; a direct on-device live read has not been
+  confirmed.
 - **HiperDex domain.** The site serves the same app on `hiperdex.com` and `hiperdex.tv` today; the extension
   uses `hiperdex.com`. Change `DOMAIN` in `src/HiperDex/models.ts` if the canonical host changes.
 - **Live-site validation.** The development machine's DNS is unreliable, so MadaraDex and ManhwaToon were

@@ -3,9 +3,9 @@ import path from "node:path";
 import vm from "node:vm";
 import { check, assert, assertEqual } from "./runtime.mjs";
 
-const EXTENSIONS = ["HiperDex", "MadaraDex", "ManhwaToon", "ToonTop", "Mangahub", "McReader", "NovelBuddy", "WebtoonXYZ"];
-// Only the sources that declare the Cloudflare bypass intent do so (ToonTop stores bypass cookies but has no settings row).
-const CLOUDFLARE_SOURCES = new Set(["HiperDex", "MadaraDex", "Mangahub", "McReader", "ToonTop", "WebtoonXYZ"]);
+const EXTENSIONS = ["HiperDex", "MadaraDex", "ManhwaToon", "ManhwaClub", "ToonTop", "Mangahub", "McReader", "NovelBuddy", "WebtoonXYZ"];
+// These sources declare the Cloudflare bypass intent. ToonTop and ManhwaClub store bypass cookies but have no settings row.
+const CLOUDFLARE_SOURCES = new Set(["HiperDex", "MadaraDex", "Mangahub", "McReader", "ToonTop", "ManhwaClub", "WebtoonXYZ"]);
 const REPOSITORY_NAME = "Paperback Extensions (0.9)";
 
 export function verifyRepo(root, finalMode) {

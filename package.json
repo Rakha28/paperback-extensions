@@ -1,7 +1,7 @@
 {
   "name": "Paperback Extensions (0.9)",
-  "repositoryName": "HiperDex, MadaraDex, ManhwaToon, ToonTop, WebtoonXYZ, Mangahub, McReader & NovelBuddy (0.9)",
-  "description": "Paperback 0.9 extensions for HiperDex, MadaraDex, ManhwaToon, ToonTop, WebtoonXYZ, Mangahub, McReader and NovelBuddy",
+  "repositoryName": "HiperDex, MadaraDex, ManhwaToon, ManhwaClub, ToonTop, WebtoonXYZ, Mangahub, McReader & NovelBuddy (0.9)",
+  "description": "Paperback 0.9 extensions for HiperDex, MadaraDex, ManhwaToon, ManhwaClub, ToonTop, WebtoonXYZ, Mangahub, McReader and NovelBuddy",
   "private": true,
   "type": "module",
   "scripts": {
