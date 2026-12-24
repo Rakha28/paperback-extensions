@@ -1766,9 +1766,21 @@ export async function verifyWebtoonXYZ(bundlePath) {
     const rows = form.getSections().flatMap((section) => section.items);
     const button = rows.find((item) => item.type === "buttonRow");
     assert(button, "no buttonRow in the settings form; the app web view crashes on device");
+    // The real app's cookie store holds session cookies: expiry undefined. They used to be handed
+    // to executeInWebView as-is, which the 0.9 bridge rejects ("Expected value of type Date").
+    ext.cookieStorage.setCookie({
+      name: "wordpress_test_cookie",
+      value: "WP Cookie check",
+      domain: ".webtoon.xyz",
+      path: "/",
+    });
+    const webViewUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
     const contexts = [];
     runtime.Application.executeInWebView = async (context) => {
       contexts.push(context);
+      if (context.inject === "return navigator.userAgent") {
+        return { result: webViewUserAgent, storage: { cookies: [] } };
+      }
       return {
         result: "WebtoonXYZ",
         storage: {
@@ -1780,13 +1792,27 @@ export async function verifyWebtoonXYZ(bundlePath) {
     };
     const press = runtime.Application.SelectorRegistry.selector(button.onSelect);
     await press();
-    assertEqual(contexts.length, 1, "expected exactly one executeInWebView call");
-    assertEqual(contexts[0].source.baseUrl, "https://www.webtoon.xyz/", "the button opens the site root");
-    assert(contexts[0].source.loadImages === false, "the solve must not load images");
+    assertEqual(contexts.length, 2, "expected one user-agent probe then one solve in executeInWebView");
+    const probe = contexts[0];
+    const solve = contexts[1];
+    assertEqual(probe.source.baseUrl, "https://www.webtoon.xyz/", "the UA probe must run on the site origin");
+    assert(probe.source.loadImages === false, "the UA probe must not load images");
+    assertEqual((probe.storage && probe.storage.cookies ? probe.storage.cookies : []).length, 0, "the UA probe needs no cookies");
+    assertEqual(solve.source.baseUrl, "https://www.webtoon.xyz/", "the button opens the site root");
+    assert(solve.source.loadImages === false, "the solve must not load images");
+    assertEqual(solve.source.userAgent, webViewUserAgent, "the web view must keep the user agent that earns the clearance");
+    const seeded = solve.storage && solve.storage.cookies ? solve.storage.cookies : [];
+    const seededSession = seeded.find((cookie) => cookie.name === "wordpress_test_cookie");
+    assert(seededSession, "a held session cookie must be seeded into the web view");
+    assertEqual(seededSession.value, "WP Cookie check", "seeded session cookie value");
+    assert(isRealDate(seededSession.expires), "the 0.9 bridge needs a real Date expires on every seeded cookie, got: " + JSON.stringify(seededSession.expires));
+    assert(isRealDate(seededSession.created), "the 0.9 bridge needs a real Date created on every seeded cookie, got: " + JSON.stringify(seededSession.created));
+    assert(seededSession.expires.getTime() > Date.now(), "a session cookie seeded into the web view needs a future expiry");
 
     await runtime.Application.scheduleRequest({ url: "https://www.webtoon.xyz/", method: "GET" });
     let recorded = runtime.requests.filter((entry) => entry.url === "https://www.webtoon.xyz/").pop();
     let cookieHeader = String(recorded.headers.Cookie ?? recorded.headers.cookie ?? "");
+    assertEqual(recorded.headers["user-agent"], webViewUserAgent, "requests must use the web view's UA, not the app default that Cloudflare did not see");
     assert(
       cookieHeader.indexOf("cf_clearance=harness-token") !== -1,
       "cookies from the bypass web view must reach later requests, got: " + cookieHeader,
@@ -1802,6 +1828,19 @@ export async function verifyWebtoonXYZ(bundlePath) {
       "the bypass jar must survive the cookie store dropping the cookie, got: " + cookieHeader,
     );
 
+    // Pressing again (the "every time" case) must seed the clearance the first solve stored,
+    // again with real Dates, and reuse the cached probe instead of launching a second one.
+    const beforeRepeat = contexts.length;
+    await press();
+    assertEqual(contexts.length, beforeRepeat + 1, "a repeated check should only open the solve web view");
+    const again = contexts[contexts.length - 1];
+    const reseeded = (again.storage && again.storage.cookies ? again.storage.cookies : []).find(
+      (cookie) => cookie.name === "cf_clearance",
+    );
+    assert(reseeded, "a stored clearance must be seeded into the next web view");
+    assertEqual(reseeded.value, "harness-token", "reseeded clearance value");
+    assert(isRealDate(reseeded.expires) && isRealDate(reseeded.created), "a reseeded session clearance needs real Date expires/created");
+    assertEqual(again.source.userAgent, webViewUserAgent, "a repeated solve keeps the web view's own user agent");
     ext.jar.clear();
     return "cloudflareBypassButton";
   });
@@ -1823,8 +1862,14 @@ export async function verifyWebtoonXYZ(bundlePath) {
       ...backing.handlers,
     ];
     const solveRuntime = createRuntime({ handlers: guardHandlers });
+    const webViewUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
     const webViews = [];
+    const uaProbes = [];
     solveRuntime.Application.executeInWebView = async (context) => {
+      if (context.inject === "return navigator.userAgent") {
+        uaProbes.push(context);
+        return { result: webViewUserAgent, storage: { cookies: [] } };
+      }
       webViews.push(context);
       return {
         result: "Relationship Reversal",
@@ -1843,11 +1888,15 @@ export async function verifyWebtoonXYZ(bundlePath) {
     );
     if (solved) {
       check("WebtoonXYZ: the self-solve asks the web view for the challenged page", () => {
+        assertEqual(uaProbes.length, 1, "expected exactly one web-view user-agent probe");
+        assertEqual(uaProbes[0].source.baseUrl, "https://www.webtoon.xyz/", "UA probe baseUrl");
+        assert(uaProbes[0].source.loadImages === false, "the UA probe must not load images");
         assertEqual(webViews.length, 1, "expected exactly one executeInWebView call");
         const context = webViews[0];
         const pageUrl = "https://www.webtoon.xyz/?p=11732";
         assertEqual(context.source.baseUrl, pageUrl, "web view baseUrl");
         assert(context.source.loadImages === false, "the solve must not load images");
+        assertEqual(context.source.userAgent, webViewUserAgent, "the solve must keep the web view's own UA");
         assert(context.inject.indexOf("document.title") !== -1, "inject must read the final document");
         assert(
           String(context.source.html).indexOf('location.replace("' + pageUrl + '")') !== -1,
@@ -1861,6 +1910,12 @@ export async function verifyWebtoonXYZ(bundlePath) {
               ) !== -1,
           ),
           "the clearance from the web view must be sent on the replayed request",
+        );
+        const pageRequests = solveRuntime.requests.filter((entry) => entry.url === pageUrl);
+        assert(pageRequests.length >= 2, "expected the challenged request and its replay");
+        assert(
+          pageRequests.every((entry) => entry.headers["user-agent"] === webViewUserAgent),
+          "the challenged request and its replay must both present the web-view UA that earns cf_clearance",
         );
         assertEqual(solved.mangaInfo.primaryTitle, "Relationship Reversal", "the replayed page must parse");
         return webViews.length;

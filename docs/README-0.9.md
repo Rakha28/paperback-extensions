@@ -566,3 +566,34 @@ removed. A 404/405 cache miss, bad key header or invalid cipher body falls back 
 `reader-image-v1` proof and the `X-MDX-Image-Scheme` response header. Same-origin reader requests keep the site's
 cookies; a 429 on either cache delivery or a page-key POST is surfaced as rate limiting rather than bypassed.
 Version: MadaraDex 3.4.14 -> 3.4.15.
+
+## 3.4.3 WebtoonXYZ: the clearance now survives the app's web-view bridge (2026-12-25)
+
+The WebtoonXYZ device log showed `WebtoonXYZ bypass: web view failed: [object NSError]` on every
+attempt, and the app's own bypass sheet at `https://www.webtoon.xyz/` still threw the old
+`SyntaxError: Return statements are only valid inside functions`. The app sheet is app-side and
+known since 3.4.1; the NSError is ours. Two causes:
+
+- **Session cookies had no Date expiry.** `executeInWebView` validates
+  `storage.cookies[n].expires` (and `created`) as `Date`, but a cookie-store session cookie has
+  `expires: undefined`, so the bridge rejected the call before any page loaded. On the 0.9 app
+  this reads `Expected value of type Date, found undefined instead` for
+  `storage.cookies.expires` (the same failure as karrot0/KakarotExtension#70). Cookies handed
+  to the web view now get far-future Date expires/created (existing Dates are kept) through
+  `toWebViewCookies` in `src/WebtoonXYZ/bypassWebView.ts`.
+- **cf_clearance is bound to the UA that earned it.** The app's WKWebView runs with its own
+  macOS Safari UA (seen in the MadaraDex log), not the iPad UA `Application.getDefaultUserAgent()`
+  returns. Native requests using the latter would be challenged again even with a valid
+  clearance. The extension now probes `navigator.userAgent` once in a bare web view with no
+  cookies (the Kakarot ZipComic / Inkdex PR #213 approach), hands that UA to the challenge
+  page, and uses it for every native request. If the probe fails it logs
+  `WebtoonXYZ bypass: web view user agent unavailable: ...` and falls back to the app default.
+
+Also: `errorMessage` now prints the name/code/message of NSError-shaped objects instead of
+`[object Object]` (previously `[object NSError]`); the expiry checks in `storeBypassCookies` and
+`cloudflareBypassCompleted` only skip real expired Dates, so a null/undefined expiry is a session
+cookie rather than a crash; and the CloudflareError prompt names the current "Pass the check now"
+button. Version: WebtoonXYZ 3.4.2 -> 3.4.3. Harness: 387/387 non-final checks pass; the new
+WebtoonXYZ assertions (UA probe, per-request UA, Date fields on seeded cookies, repeated presses)
+fail on the old 3.4.2 bundle. The 10 `--final` failures are the pre-existing missing root copies
+of ManhwaToon, ToonTop and NovelBuddy, unrelated to this change.

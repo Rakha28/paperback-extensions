@@ -24,7 +24,7 @@ import type WebtoonXYZConfig from "./pbconfig";
 import { WebtoonXYZSearchForm } from "./forms";
 import { WebtoonXYZSettingsForm } from "./settings";
 import { BypassCookieJar } from "./bypassCookies";
-import { solveCloudflareChallenge } from "./bypassWebView";
+import { getWebViewUserAgent, solveCloudflareChallenge } from "./bypassWebView";
 import {
     DIRECTORY_PATH,
     DISCOVER_INITIAL_PAGE_SIZE,
@@ -72,7 +72,29 @@ type RawListItem = RawArchiveItem | RawSearchItem;
 const DISCOVER_CACHE_TTL_MS = 60_000;
 
 function errorMessage(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
+    if (error instanceof Error) return error.message;
+    // WKWebView bridge failures arrive as NSError-shaped objects, not Error instances.
+    if (typeof error === "object" && error !== null) {
+        const detail = error as { name?: unknown; code?: unknown; message?: unknown; localizedDescription?: unknown };
+        const parts: string[] = [];
+        if (typeof detail.name === "string" && detail.name !== "") parts.push(detail.name);
+        if (typeof detail.code === "number" || typeof detail.code === "string") parts.push("code " + String(detail.code));
+        if (typeof detail.message === "string" && detail.message !== "") parts.push(detail.message);
+        else if (typeof detail.localizedDescription === "string" && detail.localizedDescription !== "") parts.push(detail.localizedDescription);
+        if (parts.length > 0) return parts.join(": ");
+        try {
+            const json = JSON.stringify(error);
+            if (json && json !== "{}") return json;
+        } catch {
+            // fall through to String(error)
+        }
+    }
+    return String(error);
+}
+
+/** Session cookies have no expiry; anything that is not a valid Date is kept, not crashed on. */
+function isExpiredCookie(cookie: Cookie, now: number): boolean {
+    return cookie.expires instanceof Date && cookie.expires.getTime() <= now;
 }
 
 /**
@@ -405,7 +427,7 @@ export class WebtoonXYZExtension implements ExtensionImpl<typeof WebtoonXYZConfi
         this.jar.record(cookies);
         const now = Date.now();
         for (const cookie of cookies) {
-            if (cookie.expires !== undefined && cookie.expires.getTime() <= now) continue;
+            if (isExpiredCookie(cookie, now)) continue;
             this.cookieStorage.setCookie(cookie);
         }
     }
@@ -419,7 +441,9 @@ export class WebtoonXYZExtension implements ExtensionImpl<typeof WebtoonXYZConfi
     private async solveBypassChallenge(url: string, _html: string): Promise<boolean> {
         void _html; // The web view loads the live page, not a snapshot of the challenge document.
         try {
-            const userAgent = await Application.getDefaultUserAgent();
+            // The clearance belongs to the web view's own UA, so the web view and every later
+            // native request must present the same one (probed once, falls back to the app UA).
+            const userAgent = await getWebViewUserAgent(DOMAIN);
             const result = await solveCloudflareChallenge({
                 pageUrl: url,
                 cookies: this.bypassSeedCookies(),
@@ -463,7 +487,7 @@ export class WebtoonXYZExtension implements ExtensionImpl<typeof WebtoonXYZConfi
         this.jar.record(cookies);
         const now = Date.now();
         for (const cookie of cookies) {
-            if (cookie.expires !== undefined && cookie.expires.getTime() <= now) continue;
+            if (isExpiredCookie(cookie, now)) continue;
             this.cookieStorage.setCookie(cookie);
         }
     }

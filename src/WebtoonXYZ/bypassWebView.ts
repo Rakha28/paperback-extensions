@@ -73,6 +73,92 @@ function looksLikeChallenge(text: string): boolean {
   return CHALLENGE_MARKERS.some((marker) => lower.includes(marker));
 }
 
+/** Session cookies carry no dates; the app's web-view bridge insists on both. */
+const COOKIE_LIFETIME_MS = 365 * 24 * 60 * 60 * 1000;
+
+/**
+ * The 0.9 bridge validates `storage.cookies[n].expires` (and `created`) as a Date and rejects
+ * the whole request when a session cookie has neither: "Expected value of type `Date`, found
+ * `undefined` instead". Our bypass cookies are normally session cookies, so give those the
+ * far-future dates the other 0.9 sources use for exactly this call. Real dates pass through.
+ */
+export function toWebViewCookies(cookies: ReadonlyArray<Cookie>, now: number = Date.now()): Cookie[] {
+  const created = new Date(now);
+  const expires = new Date(now + COOKIE_LIFETIME_MS);
+  const result: Cookie[] = [];
+  const seen = new Set<string>();
+  for (const cookie of cookies) {
+    if (!cookie || typeof cookie.name !== "string" || cookie.name === "") continue;
+    const domain = typeof cookie.domain === "string" ? cookie.domain : "";
+    const key = cookie.name + "\n" + domain;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push({
+      name: cookie.name,
+      value: typeof cookie.value === "string" ? cookie.value : "",
+      domain,
+      path: typeof cookie.path === "string" && cookie.path !== "" ? cookie.path : "/",
+      created: cookie.created instanceof Date ? cookie.created : created,
+      expires: cookie.expires instanceof Date ? cookie.expires : expires,
+    });
+  }
+  return result;
+}
+
+const USER_AGENT_INJECT = "return navigator.userAgent";
+
+/**
+ * Cloudflare binds cf_clearance to the User-Agent that earned it. The app's WKWebView runs
+ * under its own (macOS Safari) user agent, not the iPad one Application.getDefaultUserAgent()
+ * reports, so seed and sign requests with the WebView's UA instead. Probed once per session on
+ * a bare document with no subresources, so it needs no network and no clearance.
+ */
+let cachedWebViewUserAgent: string | undefined;
+let pendingWebViewUserAgent: Promise<string> | undefined;
+
+async function queryWebViewUserAgent(siteUrl: string): Promise<string> {
+  const execution = await Application.executeInWebView({
+    source: {
+      html: "<!doctype html><html><head></head><body></body></html>",
+      baseUrl: siteUrl.endsWith("/") ? siteUrl : siteUrl + "/",
+      loadCSS: false,
+      loadImages: false,
+    },
+    inject: USER_AGENT_INJECT,
+    storage: { cookies: [] },
+    captureConsoleLog: true,
+  });
+  const value = typeof execution.result === "string" ? execution.result.trim() : "";
+  if (value === "") throw new Error("the web view returned no user agent");
+  return value;
+}
+
+export async function getWebViewUserAgent(siteUrl: string): Promise<string> {
+  if (cachedWebViewUserAgent !== undefined) return cachedWebViewUserAgent;
+  if (pendingWebViewUserAgent === undefined) {
+    const probe = queryWebViewUserAgent(siteUrl).then((value) => {
+      cachedWebViewUserAgent = value;
+      return value;
+    });
+    pendingWebViewUserAgent = probe;
+    probe.then(
+      () => { if (pendingWebViewUserAgent === probe) pendingWebViewUserAgent = undefined; },
+      () => { if (pendingWebViewUserAgent === probe) pendingWebViewUserAgent = undefined; },
+    );
+  }
+  try {
+    return await pendingWebViewUserAgent;
+  } catch (error) {
+    console.log(
+      "WebtoonXYZ bypass: web view user agent unavailable: " +
+        (error instanceof Error ? error.message : String(error)),
+    );
+    // Cache the fallback too, so a broken probe does not launch a web view for every request.
+    cachedWebViewUserAgent = await Application.getDefaultUserAgent();
+    return cachedWebViewUserAgent;
+  }
+}
+
 /**
  * Run the challenged page in the app's web view and report what came back.
  * Never throws for a failed solve - the caller decides whether to surface the bypass prompt.
@@ -89,7 +175,7 @@ export async function solveCloudflareChallenge(
       userAgent: options.userAgent,
     },
     inject: INJECT,
-    storage: { cookies: options.cookies },
+    storage: { cookies: toWebViewCookies(options.cookies) },
     captureConsoleLog: true,
   });
 

@@ -19,6 +19,7 @@ import {
 } from "./models";
 import { parseCanonicalPath, parseGenres, parsePostId } from "./parsers";
 import { BypassCookieJar } from "./bypassCookies";
+import { getWebViewUserAgent } from "./bypassWebView";
 
 /**
  * HTTP layer: replaces the 0.8 requestManager interceptor + request helpers and keeps the
@@ -27,7 +28,7 @@ import { BypassCookieJar } from "./bypassCookies";
 
 const CLOUDFLARE_MESSAGE =
     "CLOUDFLARE BYPASS ERROR: open Settings > Extensions > WebtoonXYZ > " +
-    '"Open WebtoonXYZ to pass the check" and try again. ' +
+    '"Pass the check now" and try again. ' +
     "The Cloudflare bypass is required to access " +
     DOMAIN +
     ".";
@@ -79,7 +80,7 @@ async function fetchPage(
     return { response, html };
 }
 
-/** Every request carries the site referer/origin, the app user agent and 0.8's adult cookies. */
+/** Every request carries the site referer/origin, the web-view user agent and 0.8's adult cookies. */
 export class WebtoonXYZInterceptor extends PaperbackInterceptor {
     private readonly jar: BypassCookieJar;
 
@@ -91,7 +92,10 @@ export class WebtoonXYZInterceptor extends PaperbackInterceptor {
     override async interceptRequest(request: Request): Promise<Request> {
         request.headers = {
             ...(request.headers ?? {}),
-            "user-agent": await Application.getDefaultUserAgent(),
+            // cf_clearance is bound to the user agent that earned it. That is the app web view's
+            // own UA (probed once; falls back to the app default when the probe is unavailable),
+            // not the iPad UA getDefaultUserAgent() reports.
+            "user-agent": await getWebViewUserAgent(DOMAIN),
             referer: DOMAIN + "/",
             origin: DOMAIN,
         };
