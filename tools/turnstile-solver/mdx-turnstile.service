@@ -1,0 +1,15 @@
+[Unit]
+Description=MadaraDex local Turnstile solver
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/turnstile-solver
+EnvironmentFile=/opt/turnstile-solver/server.env
+ExecStart=/usr/bin/python3 /opt/turnstile-solver/server.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

@@ -33,6 +33,7 @@ import { sha256 } from "@noble/hashes/sha256";
 import { CloudflareError, type Cookie, type Request, type Response } from "@paperback/types";
 import type { CheerioAPI } from "cheerio";
 import { DOMAIN, isPlainRecord } from "./models";
+import { solveTurnstile } from "./turnstileSolver";
 
 /** Application-state key holding the grants of recently opened chapters. */
 const GRANTS_STATE_KEY = "MadaraDex:readerGrants";
@@ -393,6 +394,8 @@ type AccessAnswer = {
   contentType: string;
   bodyText: string;
   data: AccessData | undefined;
+  /** Name -> value of cookies the exchange set (notably the one-shot challenge cookie). */
+  setCookies?: Record<string, string>;
   /** Set by the web-view transport when the POST is refused: does a plain GET still work? */
   probe?: string;
 };
@@ -450,6 +453,7 @@ async function postAccess(
   config: ReaderProtectionConfig,
   chapterUrl: string,
   fields: ReadonlyArray<readonly [string, string]>,
+  sessionCookies: Readonly<Record<string, string>>,
 ): Promise<AccessAnswer> {
   const request: Request = {
     url: config.refreshUrl,
@@ -468,6 +472,10 @@ async function postAccess(
       origin: DOMAIN,
     },
     body: formEncode(fields),
+    // The challenge sets a session cookie the grant must echo. CookieStorageInterceptor
+    // keeps session cookies in memory only and may not have intercepted this request yet,
+    // so carry it explicitly as well.
+    cookies: { ...sessionCookies },
   };
   const [response, data] = await Application.scheduleRequest(request);
   const bodyText = Application.arrayBufferToUTF8String(data);
@@ -477,7 +485,38 @@ async function postAccess(
     contentType: headers["content-type"] ?? headers["Content-Type"] ?? "",
     bodyText,
     data: readAccessData(parseJson(bodyText)),
+    setCookies: cookiesOf(response.cookies),
   };
+}
+
+/** Collect Set-Cookie values into name -> value (an empty value means the cookie was cleared). */
+function cookiesOf(cookies: ReadonlyArray<{ name?: string; value?: string }> | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const cookie of cookies ?? []) {
+    if (typeof cookie?.name !== "string" || cookie.name === "" || typeof cookie.value !== "string") continue;
+    out[cookie.name] = cookie.value;
+  }
+  return out;
+}
+
+function mergeCookies(target: Record<string, string>, incoming: Readonly<Record<string, string>> | undefined): void {
+  if (incoming === undefined) return;
+  for (const [name, value] of Object.entries(incoming)) {
+    if (value === "") delete target[name];
+    else target[name] = value;
+  }
+}
+
+/** Seed cookies for a web view: the extension's saved session plus the current exchange's cookies. */
+function webViewSeeds(base: ReadonlyArray<Cookie>, session: Readonly<Record<string, string>>): Cookie[] {
+  const byName = new Map<string, Cookie>();
+  for (const cookie of base) byName.set(cookie.name, cookie);
+  const domain = DOMAIN.replace(/^https?:\/\//, "");
+  const expires = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  for (const [name, value] of Object.entries(session)) {
+    byName.set(name, { name, value, domain, path: "/", expires });
+  }
+  return [...byName.values()];
 }
 
 /** The endpoint answers the challenge with 202 and the grant with 200; both are successes. */
@@ -629,6 +668,7 @@ async function postAccessViaWebView(
     return { status: 0, contentType: "", bodyText: "", data: undefined };
   }
   console.log(`MadaraDex reader: web view answered HTTP ${answer.status} through ${injected === undefined ? "cookie chunks" : "inject"}`);
+  answer.setCookies = cookiesOf(execution.storage?.cookies);
   return answer;
 }
 
@@ -644,7 +684,7 @@ async function turnstileToken(
   cData: string,
   userAgent: string | undefined,
   cookies: ReadonlyArray<Cookie>,
-): Promise<string> {
+): Promise<{ token: string; cookies: Record<string, string> }> {
   const settings = jsLiteral({ siteKey: config.siteKey, action: config.action, cData });
   const script = [
     "(function () {",
@@ -693,8 +733,6 @@ async function turnstileToken(
     "        'error-callback': function (code) { finish('mdx-fail:widget:' + code); },",
     "        'timeout-callback': function () { giveUp('widget-timeout'); },",
     "        'expired-callback': function () { giveUp('expired'); },",
-    // A check that wants a tap cannot be answered in a web view nobody sees: report it now.
-    "        'before-interactive-callback': function () { giveUp('needs-interaction'); },",
     "        'unsupported-callback': function () { giveUp('unsupported'); }",
     "      });",
     // Scheme 8 loads explicit execution and starts the widget itself.
@@ -758,7 +796,7 @@ async function turnstileToken(
   if (!title.startsWith("mdx-token:")) {
     throw new Error(`MadaraDex: the site's Turnstile check did not complete (${title || "no answer"}).`);
   }
-  return title.slice("mdx-token:".length);
+  return { token: title.slice("mdx-token:".length), cookies: cookiesOf(execution.storage?.cookies) };
 }
 
 /**
@@ -878,10 +916,15 @@ async function authorizeChapterUnlocked(
   }
 
   let useWebView = false;
-  const stage = (fields: ReadonlyArray<readonly [string, string]>): Promise<AccessAnswer> =>
-    useWebView
-      ? postAccessViaWebView(config, chapterUrl, fields, userAgent, cookies)
-      : postAccess(config, chapterUrl, fields);
+  const sessionCookies: Record<string, string> = {};
+  const stage = async (fields: ReadonlyArray<readonly [string, string]>): Promise<AccessAnswer> => {
+    const answer = useWebView
+      ? await postAccessViaWebView(config, chapterUrl, fields, userAgent, webViewSeeds(cookies, sessionCookies))
+      : await postAccess(config, chapterUrl, fields, sessionCookies);
+    // Every accepted step (challenge, then grant) can rotate the session; keep what it set.
+    mergeCookies(sessionCookies, answer.setCookies);
+    return answer;
+  };
 
   let answer: AccessData | undefined;
   for (let attempt = 0; attempt < 2 && answer === undefined; attempt++) {
@@ -919,7 +962,27 @@ async function authorizeChapterUnlocked(
     let token = "";
     if (begin.data.turnstileRequired) {
       const cData = base64UrlEncode(sha256(asciiBytes(signature)));
-      token = await turnstileToken(chapterUrl, config, cData, userAgent, cookies);
+      // Primary: our self-hosted ProofOfBot solver uses the VPS connection. The free hosted
+      // API and the app web view are fallbacks because mobile web views are often asked for
+      // an impossible tap and free proxies are unreliable.
+      token = await solveTurnstile({
+        url: chapterUrl,
+        sitekey: config.siteKey,
+        action: config.action,
+        cdata: cData,
+      });
+      if (token === "") {
+        console.log("MadaraDex reader: Turnstile solvers produced no token, trying the web view");
+        const fallback = await turnstileToken(
+          chapterUrl,
+          config,
+          cData,
+          userAgent,
+          webViewSeeds(cookies, sessionCookies),
+        );
+        token = fallback.token;
+        mergeCookies(sessionCookies, fallback.cookies);
+      }
     }
 
     const granted = await stage([

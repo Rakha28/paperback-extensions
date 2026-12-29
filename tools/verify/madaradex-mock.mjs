@@ -163,6 +163,10 @@ export function createMadaraDexHandlers() {
       cipherStatus: 0,
       keyStatus: 0,
       publicKeys: [],
+      ownSolverRequests: [],
+      ownSolverFails: false,
+      solverRequests: [],
+      solverFails: false,
     },
   };
 
@@ -209,6 +213,40 @@ export function createMadaraDexHandlers() {
       },
     },
     {
+      name: "madaradex-own-turnstile-solver",
+      match: (req) => req.method === "POST" && req.url === "https://31-59-109-113.sslip.io/solve",
+      headers: { "Content-Type": "application/json" },
+      body: (req) => {
+        state.reader.ownSolverRequests.push({ body: String(req.body ?? ""), headers: req.headers, cookies: req.cookies });
+        if (state.reader.ownSolverFails) {
+          return JSON.stringify({ success: false, error: "harness_self_hosted_failure" });
+        }
+        return JSON.stringify({ success: true, token: READER_TOKEN, elapsed_ms: 1, solver: "proofofbot-local" });
+      },
+    },
+    {
+      name: "madaradex-turnstile-solver",
+      match: (req) => req.method === "POST" && req.url === "https://api.proofofbot.de/v1/turnstile",
+      headers: { "Content-Type": "application/json" },
+      body: (req) => {
+        state.reader.solverRequests.push({ body: String(req.body ?? ""), headers: req.headers, cookies: req.cookies });
+        if (state.reader.solverFails) {
+          return JSON.stringify({ error: "proxy_failed", message: "harness solver failure" });
+        }
+        return JSON.stringify({ token: READER_TOKEN, verdict: "success" });
+      },
+    },
+    {
+      name: "madaradex-proxy-lists",
+      match: (req) =>
+        req.method === "GET" &&
+        (req.url.indexOf("proxifly/free-proxy-list") !== -1 ||
+          req.url.indexOf("TheSpeedX/PROXY-List") !== -1 ||
+          req.url.indexOf("api.proxyscrape.com") !== -1),
+      headers: { "Content-Type": "text/plain" },
+      body: "1.2.3.4:8080\n5.6.7.8:3128\n",
+    },
+    {
       name: "madaradex-reader-challenge",
       // Step 1 of the reader exchange: claim + public key -> challenge (Turnstile required).
       match: (req) =>
@@ -217,6 +255,15 @@ export function createMadaraDexHandlers() {
         String(req.body ?? "").indexOf("reader_step=challenge") !== -1,
       headers: { "Content-Type": "application/json" },
       status: 202,
+      cookies: [
+        {
+          name: "__Host-mdx_challenge_harness",
+          value: "harness-challenge-cookie",
+          domain: "madaradex.org",
+          path: "/",
+          expires: new Date(Date.now() + 300_000),
+        },
+      ],
       body: (req) => {
         state.reader.challenge.push({ body: String(req.body ?? ""), referer: headerOf(req.headers, "referer") });
         return JSON.stringify({
@@ -245,7 +292,12 @@ export function createMadaraDexHandlers() {
         const valid =
           verifyReaderSignature(form.get("reader_public_key"), message, form.get("reader_signature")) &&
           form.get("cf-turnstile-response") === READER_TOKEN;
-        state.reader.grant.push({ valid, token: form.get("cf-turnstile-response") ?? "", referer });
+        state.reader.grant.push({
+          valid,
+          token: form.get("cf-turnstile-response") ?? "",
+          referer,
+          cookie: headerOf(req.headers, "cookie"),
+        });
         if (!valid) {
           return JSON.stringify({
             success: false,

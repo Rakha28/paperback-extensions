@@ -31,6 +31,11 @@ export function isCdnUrl(url: string): boolean {
   return url.includes(CDN_HOST);
 }
 
+/** Whether a URL belongs to the site itself (not its CDN or a third-party solver API). */
+export function isSiteUrl(url: string): boolean {
+  return /^https?:\/\/(?:[^/?#]+\.)?madaradex\.org(?:[/:?#]|$)/i.test(url);
+}
+
 /**
  * Build the CloudflareError the app turns into a bypass prompt. 0.9 has no cloud icon;
  * the matching entry point is the "Open MadaraDex to pass the check" settings row.
@@ -86,7 +91,7 @@ export class MadaraDexInterceptor extends PaperbackInterceptor {
 
     // CDN requests must always carry the chapter Referer: the app may send an
     // empty or cross-site value that the image CDN rejects with 403.
-    if (isCdnUrl(request.url) || !hasHeader(headers, "referer")) {
+    if (isCdnUrl(request.url) || (isSiteUrl(request.url) && !hasHeader(headers, "referer"))) {
       setHeader(headers, "referer", this.refererFor(request.url));
     }
     if (isCdnUrl(request.url)) {
@@ -97,11 +102,11 @@ export class MadaraDexInterceptor extends PaperbackInterceptor {
         const pair = `${IMAGE_AUTH_COOKIE}=${grant}`;
         setHeader(headers, "cookie", existing ? `${existing}; ${pair}` : pair);
       }
-    } else {
+    } else if (isSiteUrl(request.url)) {
       this.jar.attach(request);
     }
     if (!hasHeader(headers, "user-agent")) setHeader(headers, "user-agent", await Application.getDefaultUserAgent());
-    if (!hasHeader(headers, "accept")) setHeader(headers, "accept", HTML_ACCEPT);
+    if (isSiteUrl(request.url) && !hasHeader(headers, "accept")) setHeader(headers, "accept", HTML_ACCEPT);
     request.headers = headers;
     return request;
   }

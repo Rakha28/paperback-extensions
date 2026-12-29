@@ -1126,6 +1126,8 @@ export async function verifyMadaraDex(bundlePath) {
       };
 
       let chapterDetails = null;
+      const hostedBefore = fixture.state.reader.solverRequests.length;
+      const ownBefore = fixture.state.reader.ownSolverRequests.length;
       try {
         chapterDetails = await checkAsync("MadaraDex: getChapterDetails(newest chapter)", async () =>
           ext.getChapterDetails(chapters[0]),
@@ -1171,22 +1173,25 @@ export async function verifyMadaraDex(bundlePath) {
           assertEqual(grant.token, "harness-reader-token", "the grant must carry the Turnstile token");
 
           const turnstile = webViews.filter((context) => String(context.source.html).indexOf("MadaraDex entropy") === -1);
-          assertEqual(turnstile.length, 1, "expected exactly one Turnstile web view");
-          assertIncludes(String(turnstile[0].inject), "return JSON.stringify", "the app reads inject synchronously, so the value needs return");
-          assertIncludes(String(turnstile[0].inject), "document.title", "the Turnstile answer starts with the page title");
-          assertEqual(String(turnstile[0].inject).indexOf("\n") === -1, true, "a raw newline would end the injected literal with SyntaxError: Unexpected EOF");
-          assertIncludes(String(turnstile[0].inject), "navigator.userAgent", "the Turnstile page reports the web view's own user agent");
-          assertEqual(turnstile[0].source.userAgent, undefined, "the Turnstile web view must keep the engine's user agent");
-          assertIncludes(String(turnstile[0].source.html), "mdx-hold", "the Turnstile page must hold its load until the widget answers");
-          assertEqual(turnstile[0].source.loadCSS === true && turnstile[0].source.loadImages === true, true, "the Turnstile page must load CSS and images");
-          for (const context of webViews) {
-            assertEqual(String(context.inject ?? "").indexOf("return ") === 0, true, "every inject must return its value: " + String(context.inject));
-          }
-          const html = String(turnstile[0].source.html);
-          assertIncludes(html, "0x4AAAAAAGNLR_CpM-A7cc8i", "the page must render the site's Turnstile widget");
-          assertIncludes(html, '"cData":"', "the widget must bind a client-data hash");
-          assertIncludes(html, "execution: 'execute'", "the scheme 8 widget must use explicit execution");
-          assertIncludes(html, "window.turnstile.execute(widget)", "the widget must be started explicitly");
+          assertEqual(turnstile.length, 0, "the self-hosted solver is primary, so no Turnstile web view is opened when it succeeds");
+          assertEqual(fixture.state.reader.solverRequests.length, hostedBefore, "the hosted API is only a fallback when the self-hosted solver succeeds");
+          assertEqual(fixture.state.reader.ownSolverRequests.length, ownBefore + 1, "the self-hosted solver must be called once for the chapter");
+          const solver = fixture.state.reader.ownSolverRequests.at(-1);
+          assert(solver, "the self-hosted Turnstile solver was never called");
+          const solverBody = JSON.parse(solver.body);
+          assertEqual(solverBody.url, "https://madaradex.org/title/" + MADARADEX_SLUG + "/chapter129/", "solver chapter URL");
+          assertEqual(solverBody.sitekey, "0x4AAAAAAGNLR_CpM-A7cc8i", "solver site key");
+          assertEqual(solverBody.action, "mdx_reader_document", "solver action");
+          assert(/^[A-Za-z0-9_-]{43}$/.test(solverBody.cdata), "solver must receive the base64url SHA-256 of the signature as cData");
+          assertEqual(solverBody.proxy, undefined, "the self-hosted solver uses the VPS connection, not a client-supplied proxy");
+          assertEqual(
+            headerValue(solver.headers, "authorization"),
+            "Bearer 3e16c3b48a56fbce66942149dc18cd9ad2018ad030661491",
+            "self-hosted solver must receive its bearer token",
+          );
+          assertEqual(headerValue(solver.headers, "referer"), undefined, "a third-party solver must not receive the site Referer");
+          assertEqual(headerValue(solver.headers, "cookie"), undefined, "a third-party solver must not receive site cookies");
+          assertIncludes(grant.cookie, "__Host-mdx_challenge_harness=harness-challenge-cookie", "the grant must echo the session cookie set by the challenge");
           return grant.token;
         });
 
@@ -1458,7 +1463,35 @@ export async function verifyMadaraDex(bundlePath) {
           return recovered.pages.length;
         });
 
+        await checkAsync("MadaraDex: the hosted API takes over when the self-hosted solver fails", async () => {
+          fixture.state.reader.ownSolverFails = true;
+          const hostedBefore = fixture.state.reader.solverRequests.length;
+          let fallbackDetails = null;
+          try {
+            fallbackDetails = await ext.getChapterDetails({ ...chapters[0], chapterId: "chapter133" });
+          } finally {
+            fixture.state.reader.ownSolverFails = false;
+            for (const cookie of ext.cookieStorage.cookies) ext.cookieStorage.deleteCookie(cookie);
+            ext.jar.clear();
+          }
+          assert(fallbackDetails, "the hosted fallback chapter produced no pages");
+          assertEqual(fallbackDetails.pages.length, 2, "two pages through the hosted fallback");
+          assert(
+            fixture.state.reader.solverRequests.length > hostedBefore,
+            "the hosted API must be called as fallback",
+          );
+          const hosted = fixture.state.reader.solverRequests.at(-1);
+          const hostedBody = JSON.parse(hosted.body);
+          assertEqual(hostedBody.url, "https://madaradex.org/title/" + MADARADEX_SLUG + "/chapter133/", "hosted fallback chapter URL");
+          assertEqual(hostedBody.sitekey, "0x4AAAAAAGNLR_CpM-A7cc8i", "hosted fallback site key");
+          assertEqual(hostedBody.action, "mdx_reader_document", "hosted fallback action");
+          assert(hostedBody.proxy && hostedBody.proxy.type === "http" && hostedBody.proxy.host === "1.2.3.4", "hosted fallback must use a fresh public proxy");
+          return fallbackDetails.pages.length;
+        });
+
         await checkAsync("MadaraDex: a failed Turnstile check stops the read with a clear message", async () => {
+          fixture.state.reader.ownSolverFails = true;
+          fixture.state.reader.solverFails = true;
           const failing = runtime.Application.executeInWebView;
           runtime.Application.executeInWebView = async (context) => {
             const html = String(context.source.html ?? "");
@@ -1471,6 +1504,8 @@ export async function verifyMadaraDex(bundlePath) {
           } catch (error) {
             message = String(error && error.message ? error.message : error);
           } finally {
+            fixture.state.reader.ownSolverFails = false;
+            fixture.state.reader.solverFails = false;
             runtime.Application.executeInWebView = failing;
             for (const cookie of ext.cookieStorage.cookies) ext.cookieStorage.deleteCookie(cookie);
             ext.jar.clear();

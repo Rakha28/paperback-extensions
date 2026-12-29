@@ -31,7 +31,7 @@ The repository root is served from the `gh-pages` branch (built bundles: `versio
 | Extension | Site | Version | Notes |
 | --- | --- | --- | --- |
 | **HiperDex** | https://hiperdex.com (also served on hiperdex.tv) | 3.3.9 | New client-rendered tRPC SPA; accepts 0.8-era chapter ids |
-| **MadaraDex** | https://madaradex.org | 3.4.15 | Custom `madaradex-reader` theme; scheme 8 signed reader, with the Turnstile widget executed in the app web view. If the widget demands a visible interaction, **ToonTop** is the fallback |
+| **MadaraDex** | https://madaradex.org | 3.4.17 | Custom `madaradex-reader` theme; scheme 8 signed reader with automatic Turnstile solving through a self-hosted ProofOfBot solver (hosted API and app web view as fallbacks). **ToonTop** is still the alternative |
 | **ToonTop** | https://toontop.io | 1.0.0 | **Recommended MadaraDex fallback.** Next.js data routes + JSON API: full chapter feed, home rails, local Top Today/Week/Month/Rated/Bookmarked rankings, genre search and 71 genres; page images on a Referer-gated CDN |
 | **ManhwaToon** | https://www.manhwatoon.com | 1.0.0 | Madara-Ember theme, no challenge on the reader; slug-scoped chapter lists, plain `data-src` page images behind a Referer-gated CDN (kept as a second fallback)
 | **ManhwaClub** | https://manhwaclub.net | 1.0.0 | Adult WordPress Madara catalogue; AJAX chapter list, slug-scoped chapters, lazy page images, four discover shelves and paged title/genre/status search. Strongest backup to ToonTop from the audience comparison |
@@ -65,7 +65,7 @@ longer work. Detail metadata comes from the theme's data attributes, the chapter
 (`/title/<slug>/ajax/chapters/?mdxr_chapter_page=N`), the index/search use `mdxr_*` query parameters, and home
 has Hot Popular / New / Latest updates shelves.
 
-**ToonTop** — the recommended replacement for the MadaraDex reader, and a maintained Paperback 0.9 source
+**ToonTop** — the recommended alternative if the MadaraDex reader's Turnstile solvers are unavailable, and a maintained Paperback 0.9 source
 in its own right. The site is a Next.js app: `/home` embeds a `buildId`, page data lives at
 `/_next/data/<buildId>/<path>.json` (latest, search, genre listings, titles, chapters), and a stale build id is
 refreshed once after a 404. Bare title/chapter slugs answer `pageProps.__N_REDIRECT` to the canonical
@@ -86,9 +86,9 @@ interceptor pins on every request. The port is adapted from
 `POST /manhwa/<slug>/ajax/chapters/`, chapter pages carry plain `wp-manga-chapter-img` markup with the real URL in
 `data-src`, and search is the theme's own live-search action (`wp-manga-search-manga`). The image CDN answers 403
 unless the request carries a `manhwatoon.com` `Referer`, which the interceptor always sends. Home is parsed into
-Popular (featured), New Releases and Recently Updated (chapter updates) shelves. It holds the adult catalogue the
-MadaraDex reader can no longer open, including *New Town Massage*, *Love and Risk* and *Wireless Onahole*. It is kept
-as a second fallback now that **ToonTop** is the recommended MadaraDex replacement.
+Popular (featured), New Releases and Recently Updated (chapter updates) shelves. It holds the adult catalogue,
+including *New Town Massage*, *Love and Risk* and *Wireless Onahole*, and is kept as a second fallback behind
+**ToonTop**.
 
 **ManhwaClub** — the strongest backup to ToonTop on the adult catalogue: an independent Similarweb audience
 comparison ranked manhwaclub.net second behind the redirecting legacy toonily.me domain (now ToonTop), and live
@@ -181,13 +181,18 @@ after the repository is refreshed.
   A clearance is bound by Cloudflare to the User-Agent string and client IP that solved it, so it stops working
   after an app restart, an IP change, or a couple of days; pass the check again when that happens.
 - **MadaraDex chapter images.** Reading on MadaraDex uses the site's signed reader and a Cloudflare Turnstile
-  challenge. The extension renders and executes the widget in its app web view to mint the token for the chapter
-  grant; if Turnstile demands a visible interaction, the exchange fails with a clear reader error. Details follow.
+  challenge. The extension first asks the self-hosted ProofOfBot browserless solver at
+  `https://31-59-109-113.sslip.io/solve` (bearer-token protected; `cf-solve` runs in a V8 isolate on the VPS and
+  uses its own connection, so no browser or proxy is needed). If the endpoint is unreachable it falls back to the
+  free hosted ProofOfBot API in a real browser, rotating fresh public HTTP proxies, and then to executing the
+  widget in the app web view. The self-hosted service files live in `tools/turnstile-solver/`.
 - **MadaraDex signed reader.** Since December 2026 the site serves chapter pages with `data-mdx-reader-*`
   markup and no usable `<img src>`; the old `mdx_ready` cookie flow is gone. `getChapterDetails` therefore
   exchanges a signed grant (`src/MadaraDex/readerAccess.ts`): it reads the reader config and chapter claim from the
-  page, signs the document challenge with a fresh P-256 key, renders the site's Turnstile widget in the app web view
-  to mint the token, validates the grant lifetime and page manifest, then stores the per-chapter grant. Under
+  page, signs the document challenge with a fresh P-256 key, obtains a Turnstile token (self-hosted solver first,
+  free hosted API and app web view as fallbacks), validates the grant lifetime and page manifest, then stores the per-chapter grant. The
+  challenge cookie is carried explicitly through the grant, and on the web-view path the cookies returned by the
+  exchange are persisted and seeded into later stages. Under
   scheme 8 each cached page (`/mdx-reader-cipher/v1/...?mdx_asset=...`) is a same-origin GET; after its encrypted
   body arrives, a signed POST to the image URL returns the 32-byte key. The proof header is used on that POST and
   on the direct-image GET, not the cached GET. The extension checks the cipher response
