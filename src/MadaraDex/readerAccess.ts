@@ -824,10 +824,21 @@ function jsLiteral(value: unknown): string {
 // Grants
 // ---------------------------------------------------------------------------
 
-function readGrants(): Record<string, StoredGrant> {
-  const stored = Application.getState(GRANTS_STATE_KEY);
-  if (!isPlainRecord(stored)) return {};
-  if (stored["version"] !== 1) return {};
+/** In-memory copy for the current JS context; Application state is the cross-context copy. */
+let grantsInMemory: GrantStore | undefined;
+let grantStateWarningLogged = false;
+
+/** Accept the JSON text written on current iOS/Android builds and the legacy object state. */
+function parseGrantStore(value: unknown): GrantStore | undefined {
+  let stored = value;
+  if (typeof stored === "string") {
+    try {
+      stored = JSON.parse(stored);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!isPlainRecord(stored) || stored["version"] !== 1) return undefined;
   const grants = isPlainRecord(stored["grants"]) ? stored["grants"] : {};
   const out: Record<string, StoredGrant> = {};
   for (const key of Object.keys(grants)) {
@@ -836,6 +847,30 @@ function readGrants(): Record<string, StoredGrant> {
     // Grants stored by the older scheme 6 reader cannot fetch scheme 8 pages.
     if (!isPlainRecord(entry["config"]) || entry["config"]["scheme"] !== "8") continue;
     out[key] = entry as unknown as StoredGrant;
+  }
+  return { version: 1, grants: out };
+}
+
+function receivedAtOf(grant: StoredGrant | undefined): number {
+  return grant?.pages[0]?.receivedAt ?? 0;
+}
+
+function readGrants(): Record<string, StoredGrant> {
+  const raw = Application.getState(GRANTS_STATE_KEY);
+  const fromState = parseGrantStore(raw);
+  if (raw !== undefined && fromState === undefined && !grantStateWarningLogged) {
+    grantStateWarningLogged = true;
+    console.log("MadaraDex reader: stored grants are unreadable (" + typeof raw + "); falling back to memory");
+  }
+  if (fromState === undefined) return grantsInMemory === undefined ? {} : { ...grantsInMemory.grants };
+  if (grantsInMemory === undefined) return { ...fromState.grants };
+  // The bridge may hand back a stale state object; within one JS context the newest
+  // in-memory grant wins for a chapter, while state covers calls from another context.
+  const out: Record<string, StoredGrant> = { ...fromState.grants };
+  for (const key of Object.keys(grantsInMemory.grants)) {
+    const cached = grantsInMemory.grants[key];
+    if (cached === undefined) continue;
+    if (receivedAtOf(cached) >= receivedAtOf(out[key])) out[key] = cached;
   }
   return out;
 }
@@ -848,7 +883,11 @@ function writeGrants(grants: Record<string, StoredGrant>): void {
     if (oldest !== undefined) delete grants[oldest];
   }
   const store: GrantStore = { version: 1, grants };
-  Application.setState(store, GRANTS_STATE_KEY);
+  grantsInMemory = store;
+  grantStateWarningLogged = false;
+  // iOS loses nested JS objects in Application state. JSON text survives the bridge and
+  // lets the image interceptor (possibly in a fresh JS context) read the grant back.
+  Application.setState(JSON.stringify(store), GRANTS_STATE_KEY);
 }
 
 /** Build the cipher URL the app's image loader fetches for one page. */

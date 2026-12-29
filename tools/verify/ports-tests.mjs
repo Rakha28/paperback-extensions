@@ -1147,6 +1147,29 @@ export async function verifyMadaraDex(bundlePath) {
           return chapterDetails.pages.length;
         });
 
+        check("MadaraDex: reader grants are persisted as JSON text, not a nested object", () => {
+          const stored = runtime.Application.getState("MadaraDex:readerGrants");
+          assertEqual(typeof stored, "string", "grant state type on iOS/Android");
+          const parsed = JSON.parse(stored);
+          assertEqual(parsed.version, 1, "grant state version");
+          assert(parsed.grants && parsed.grants["https://madaradex.org/title/" + MADARADEX_SLUG + "/chapter129/"], "the authorized chapter grant must be stored");
+          return stored.length;
+        });
+
+        await checkAsync("MadaraDex: a fresh JS context decrypts a page from the persisted grant text", async () => {
+          const stored = runtime.Application.getState("MadaraDex:readerGrants");
+          const freshRuntime = createRuntime({ handlers: fixture.handlers });
+          freshRuntime.Application.setState(stored, "MadaraDex:readerGrants");
+          const fresh = loadExtension(bundlePath, freshRuntime);
+          await fresh.extension.initialise();
+          fresh.extension.jar.record([{ name: "mdx_ready", value: "8.harness-session", domain: "madaradex.org", path: "/" }]);
+          const [, data] = await freshRuntime.Application.scheduleRequest({ url: chapterDetails.pages[0], method: "GET" });
+          const bytes = new Uint8Array(data);
+          assertEqual(bytes.length, 34, "decrypted image length after a context restart");
+          assertEqual(String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]), "RIFF", "the fresh context must decrypt the page from the stored grant");
+          return bytes.length;
+        });
+
         check("MadaraDex: chapter request preserves the source href tail (chapter129)", () => {
           const chapterRequests = runtime.requests.filter((request) => /\/title\/[^/]+\/chapter/.test(request.url));
           assert(chapterRequests.length > 0, "no chapter page request was recorded");
