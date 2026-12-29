@@ -1197,10 +1197,21 @@ export async function verifyMadaraDex(bundlePath) {
 
         await checkAsync("MadaraDex: a page key is signed and the cipher bytes decrypt to the image", async () => {
           ext.jar.record([{ name: "mdx_ready", value: "8.harness-session", domain: "madaradex.org", path: "/" }]);
-          const [, data] = await runtime.Application.scheduleRequest({ url: chapterDetails.pages[0], method: "GET" });
+          const [cipherResponse, data] = await runtime.Application.scheduleRequest({ url: chapterDetails.pages[0], method: "GET" });
           const bytes = new Uint8Array(data);
           assertEqual(bytes.length, 34, "decrypted image length");
           assertEqual(String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]), "RIFF", "the page must decrypt to the image");
+          assertEqual(
+            String(cipherResponse.headers["Content-Type"] ?? cipherResponse.headers["content-type"] ?? "").toLowerCase(),
+            "image/webp",
+            "the decrypted page must be returned with its real image MIME type",
+          );
+          assertEqual(cipherResponse.mimeType, "image/webp", "the response MIME type must match the decrypted image");
+          assertEqual(
+            cipherResponse.headers["X-MDX-Cipher-Image"] ?? cipherResponse.headers["x-mdx-cipher-image"],
+            undefined,
+            "the cipher marker must be removed once the body is decrypted",
+          );
 
           const key = fixture.state.reader.key.at(-1);
           assert(key, "the page key request was never made");
@@ -1513,6 +1524,25 @@ export async function verifyMadaraDex(bundlePath) {
           assertIncludes(message, "MadaraDex", "expected a MadaraDex reader error");
           assertIncludes(message, "did not complete", "the message must name the failed check");
           return message;
+        });
+
+        await checkAsync("MadaraDex: a dropped self-hosted solve is retried once without the hosted fallback", async () => {
+          const ownBefore = fixture.state.reader.ownSolverRequests.length;
+          const hostedBefore = fixture.state.reader.solverRequests.length;
+          fixture.state.reader.ownSolverThrowsOnce = true;
+          let retried = null;
+          try {
+            retried = await ext.getChapterDetails({ ...chapters[0], chapterId: "chapter134" });
+          } finally {
+            fixture.state.reader.ownSolverThrowsOnce = false;
+            for (const cookie of ext.cookieStorage.cookies) ext.cookieStorage.deleteCookie(cookie);
+            ext.jar.clear();
+          }
+          assert(retried, "the retried chapter produced no pages");
+          assertEqual(retried.pages.length, 2, "two pages after retrying the dropped solve");
+          assertEqual(fixture.state.reader.ownSolverRequests.length, ownBefore + 2, "the self-hosted solver must be retried exactly once");
+          assertEqual(fixture.state.reader.solverRequests.length, hostedBefore, "the hosted fallback must not run when the retry succeeds");
+          return retried.pages.length;
         });
       }
     }

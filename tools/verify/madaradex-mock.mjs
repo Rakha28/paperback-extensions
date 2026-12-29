@@ -108,8 +108,8 @@ export const READER_PAGES = [
 const READER_KEY = Buffer.alloc(32, 7);
 const READER_IV = Buffer.from("00112233445566778899aabb", "hex");
 const READER_IMAGE = Buffer.from("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==", "base64");
-/** Scheme 8 prefixes the decrypted bytes with the image-type index (4 = image/webp). */
-const READER_IMAGE_TYPE = 4;
+/** Scheme 8 prefixes the decrypted bytes with the image-type index (5 = image/webp). */
+const READER_IMAGE_TYPE = 5;
 
 /** iv(12) || AES-256-GCM(type byte + image) + tag: the shape the reader serves. */
 function encryptReaderImage() {
@@ -165,6 +165,7 @@ export function createMadaraDexHandlers() {
       publicKeys: [],
       ownSolverRequests: [],
       ownSolverFails: false,
+      ownSolverThrowsOnce: false,
       solverRequests: [],
       solverFails: false,
     },
@@ -218,6 +219,10 @@ export function createMadaraDexHandlers() {
       headers: { "Content-Type": "application/json" },
       body: (req) => {
         state.reader.ownSolverRequests.push({ body: String(req.body ?? ""), headers: req.headers, cookies: req.cookies });
+        if (state.reader.ownSolverThrowsOnce) {
+          state.reader.ownSolverThrowsOnce = false;
+          throw new Error("simulated connection lost (-1005)");
+        }
         if (state.reader.ownSolverFails) {
           return JSON.stringify({ success: false, error: "harness_self_hosted_failure" });
         }

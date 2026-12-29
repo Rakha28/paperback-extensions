@@ -88,7 +88,9 @@ export function createRuntime({ handlers = [], userAgent = "PaperBack/0.9 (harne
         // A handler may model a redirect that the app followed by returning the final URL.
         url: typeof handler.url === "function" ? await handler.url(req) : (handler.url ?? req.url),
         status: handler.status ?? 200,
-        headers: handler.headers ?? {},
+        // Every request gets its own response headers object, as in the app; an interceptor
+        // that normalises headers must not mutate the fixture for later requests.
+        headers: { ...(handler.headers ?? {}) },
         mimeType: handler.mimeType ?? "text/html",
         cookies: handler.cookies ?? [],
       };

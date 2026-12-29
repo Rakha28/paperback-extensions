@@ -74,6 +74,11 @@ export class MadaraDexInterceptor extends PaperbackInterceptor {
     // Reader requests are same-origin (scheme 8): carry the site session and add any
     // signed headers that the app's image loader does not add itself.
     const readerPage = findReaderPage(request.url);
+    if (request.url.includes("/mdx-reader-") && (readerPage !== undefined || request.method === "GET")) {
+      console.log(
+        "MadaraDex reader request: " + request.method + " " + request.url + (readerPage === undefined ? " (no stored page)" : " (tracked page)"),
+      );
+    }
     if (readerPage !== undefined) {
       if (readerPage.asset === "") {
         for (const [name, value] of Object.entries(await signedReaderHeaders(readerPage, false))) {
@@ -123,6 +128,21 @@ export class MadaraDexInterceptor extends PaperbackInterceptor {
     // Reader page: validate a direct image, or decrypt/cache-fetch it here so the app's
     // image loader receives a plain image.
     const readerPage = findReaderPage(request.url);
+    if (request.url.includes("/mdx-reader-") && (readerPage !== undefined || request.method === "GET")) {
+      console.log(
+        "MadaraDex reader response: " +
+          request.url +
+          (readerPage === undefined ? " (no stored page)" : " (tracked page)") +
+          " HTTP " +
+          response.status +
+          " type=" +
+          (headerValue(response.headers as Record<string, string>, "content-type") || "none") +
+          " cipher=" +
+          (headerValue(response.headers as Record<string, string>, "x-mdx-cipher-image") || "none") +
+          " bytes=" +
+          (data?.byteLength ?? 0),
+      );
+    }
     if (readerPage !== undefined) {
       // Cached delivery may answer 404/405; scheme 8 then falls back to the signed image.
       // Direct image URLs still surface a challenge or a broken endpoint as before.

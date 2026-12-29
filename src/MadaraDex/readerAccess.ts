@@ -1098,10 +1098,31 @@ async function authorizeChapterUnlocked(
 /** The stored page whose cipher URL matches `url`, if any. */
 export function findReaderPage(url: string): ReaderPageRef | undefined {
   const grants = readGrants();
+  // The app may hand the interceptor a slightly re-serialised URL (a fragment or query
+  // encoding can differ). Prefer an exact match, then fall back to the same path when the
+  // request carries no query at all and the path belongs to a single stored page.
+  const cleanUrl = url.split("#")[0] ?? url;
+  const requestPath = cleanUrl.split("?")[0] ?? cleanUrl;
+  let pathMatch: ReaderPageRef | undefined;
+  let pathMatches = 0;
   for (const key of Object.keys(grants)) {
     const grant = grants[key];
     if (grant === undefined) continue;
-    for (const page of grant.pages) if (page.url === url) return page;
+    for (const page of grant.pages) {
+      if (page.url === url) return page;
+      const storedPath = page.url.split("#")[0]?.split("?")[0];
+      if (storedPath === requestPath) {
+        pathMatches += 1;
+        pathMatch = page;
+      }
+    }
+  }
+  if (pathMatches === 1 && !cleanUrl.includes("?") && pathMatch !== undefined) {
+    console.log("MadaraDex reader: matched a stored page by path for " + url);
+    return pathMatch;
+  }
+  if (cleanUrl.includes("/mdx-reader-cipher/")) {
+    console.log("MadaraDex reader: no stored page for " + url + " (path matches: " + pathMatches + ")");
   }
   return undefined;
 }
@@ -1186,11 +1207,21 @@ async function decryptCachedReaderPage(page: ReaderPageRef, response: Response, 
     responseHeader(response, "x-mdx-cipher-image") !== "1" ||
     responseHeader(response, "content-type") !== "application/octet-stream"
   ) {
+    console.log(
+      "MadaraDex reader: cached page is not marked as cipher (x-mdx-cipher-image=" +
+        (responseHeader(response, "x-mdx-cipher-image") || "none") +
+        ", content-type=" +
+        (responseHeader(response, "content-type") || "none") +
+        ")",
+    );
     return undefined;
   }
   const bytes = new Uint8Array(encrypted);
   // iv(12) + ciphertext + GCM tag(16) must leave at least the media-type byte.
-  if (bytes.length <= 29) return undefined;
+  if (bytes.length <= 29) {
+    console.log("MadaraDex reader: cached page is too short (" + bytes.length + " bytes)");
+    return undefined;
+  }
 
   const keyRequest: Request = {
     url: page.imageUrl,
@@ -1213,14 +1244,50 @@ async function decryptCachedReaderPage(page: ReaderPageRef, response: Response, 
       throw new ReaderRateLimitError("MadaraDex reader: the site is rate limiting page keys (HTTP 429); retry shortly.");
     }
     if (keyResponse.status !== 200 || responseHeader(keyResponse, "x-mdx-cipher-key") !== "1") {
+      console.log(
+        "MadaraDex reader: page key refused (HTTP " +
+          keyResponse.status +
+          ", x-mdx-cipher-key=" +
+          (responseHeader(keyResponse, "x-mdx-cipher-key") || "none") +
+          ")",
+      );
       return undefined;
     }
     const key = base64Decode(Application.arrayBufferToUTF8String(keyData).trim());
-    if (key.length !== 32) return undefined;
+    if (key.length !== 32) {
+      console.log("MadaraDex reader: page key has unexpected length " + key.length);
+      return undefined;
+    }
     const plain = gcm(key, bytes.subarray(0, 12)).decrypt(bytes.subarray(12));
     const type = CIPHER_IMAGE_TYPES[plain[0] ?? 0];
-    if (type === undefined || plain.length <= 1) return undefined;
+    if (type === undefined || plain.length <= 1) {
+      console.log("MadaraDex reader: decrypted page has unknown type byte " + (plain[0] ?? -1) + " (" + plain.length + " bytes)");
+      return undefined;
+    }
     const image = plain.subarray(1);
+    // Return matching metadata with the decrypted bytes. Some image loaders validate the
+    // response MIME type before decoding, even though the body has already been replaced.
+    try {
+      const responseHeaders = response.headers as Record<string, string>;
+      for (const name of Object.keys(responseHeaders)) {
+        if (name.toLowerCase() === "content-type") responseHeaders[name] = type;
+        if (name.toLowerCase() === "content-length") responseHeaders[name] = String(image.byteLength);
+        if (name.toLowerCase() === "x-mdx-cipher-image") delete responseHeaders[name];
+      }
+      const mutableResponse = response as Response & { mimeType?: string };
+      if (mutableResponse.mimeType !== undefined) mutableResponse.mimeType = type;
+    } catch (error) {
+      console.log("MadaraDex reader: could not update image response headers: " + String((error as Error)?.message ?? error));
+    }
+    console.log(
+      "MadaraDex reader: delivered decrypted " +
+        type +
+        " (" +
+        image.byteLength +
+        " bytes, magic " +
+        hexOf(image.subarray(0, 8)) +
+        ")",
+    );
     return image.buffer.slice(image.byteOffset, image.byteOffset + image.byteLength) as ArrayBuffer;
   } catch (error) {
     if (error instanceof ReaderRateLimitError) throw error;

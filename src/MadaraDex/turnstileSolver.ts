@@ -199,23 +199,32 @@ async function solveTurnstileOwn(options: SolverOptions): Promise<string> {
       cdata: options.cdata,
     }),
   };
-  try {
-    const [response, data] = await Application.scheduleRequest(request);
-    const text = Application.arrayBufferToUTF8String(data);
-    let parsed: unknown;
+  // A phone may drop the connection while the solver is still working (iOS reports -1005
+  // and nginx logs 499). One retry recovers a transient abort without falling back to the
+  // slow public proxy pool.
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
     try {
-      parsed = JSON.parse(text) as unknown;
-    } catch {
-      parsed = undefined;
+      const [response, data] = await Application.scheduleRequest(request);
+      const text = Application.arrayBufferToUTF8String(data);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text) as unknown;
+      } catch {
+        parsed = undefined;
+      }
+      const token = isRecord(parsed) ? parsed["token"] : undefined;
+      if (response.status >= 200 && response.status < 300 && typeof token === "string" && token.length >= 20) {
+        return token;
+      }
+      const reason = isRecord(parsed) ? parsed["error"] ?? parsed["detail"] : text.replace(/\s+/g, " ").slice(0, 120);
+      console.log("MadaraDex solver: self-hosted endpoint failed (HTTP " + response.status + "): " + String(reason ?? "no token").slice(0, 140));
+      return "";
+    } catch (error) {
+      console.log(
+        "MadaraDex solver: self-hosted attempt " + attempt + " failed: " + String((error as Error)?.message ?? error).slice(0, 140),
+      );
+      if (attempt < 2) await pause(400);
     }
-    const token = isRecord(parsed) ? parsed["token"] : undefined;
-    if (response.status >= 200 && response.status < 300 && typeof token === "string" && token.length >= 20) {
-      return token;
-    }
-    const reason = isRecord(parsed) ? parsed["error"] ?? parsed["detail"] : text.replace(/\s+/g, " ").slice(0, 120);
-    console.log("MadaraDex solver: self-hosted endpoint failed (HTTP " + response.status + "): " + String(reason ?? "no token").slice(0, 140));
-  } catch (error) {
-    console.log("MadaraDex solver: self-hosted endpoint failed: " + String((error as Error)?.message ?? error).slice(0, 140));
   }
   return "";
 }
