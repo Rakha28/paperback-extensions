@@ -39,8 +39,18 @@ import { solveTurnstile } from "./turnstileSolver";
 const GRANTS_STATE_KEY = "MadaraDex:readerGrants";
 /** Prefix for a per-chapter-folder copy of a grant, so concurrent writers cannot lose one another's chapter. */
 const GRANT_SCOPE_STATE_KEY_PREFIX = "MadaraDex:readerGrant:";
+/** Per-chapter pointer to its scope key, so reuse never depends on the shared index or combined store. */
+const GRANT_CHAPTER_STATE_KEY_PREFIX = "MadaraDex:readerChapter:";
+/** Small index of the per-chapter grant keys, used to merge and clean up across JS contexts. */
+const GRANT_SCOPES_STATE_KEY = "MadaraDex:readerScopes";
 /** Application-state key caching entropy obtained from the web view. */
 const RANDOM_POOL_STATE_KEY = "MadaraDex:readerRandomPool";
+/**
+ * Largest JSON value written to Application state. The iOS app stores state values as
+ * Data and rejects any value at or above 131072 bytes (128 KiB): "not supported data
+ * must be less than 131072 bytes in size". Keep a margin below that hard limit.
+ */
+const GRANT_STATE_MAX_BYTES = 120_000;
 /** How many chapter grants are kept. */
 const MAX_GRANTS = 12;
 /** A stored grant is reused only when it still has this much lifetime left. */
@@ -126,6 +136,14 @@ type StoredGrant = {
 type GrantStore = {
   version: 1;
   grants: Record<string, StoredGrant>;
+};
+
+type ChunkedGrantManifest = {
+  version: 2;
+  scope: string;
+  chunkCount: number;
+  /** Everything except the pages, which live in numbered chunk values. */
+  grant: StoredGrant;
 };
 
 type AccessData = {
@@ -859,6 +877,36 @@ function receivedAtOf(grant: StoredGrant | undefined): number {
   return grant?.pages[0]?.receivedAt ?? 0;
 }
 
+function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
+      const next = text.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        index += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+function parseStateJson(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return undefined;
+  }
+}
+
 /** Lifetime left on a stored grant, measured locally so server/local clock skew does not matter. */
 function grantRemainingMs(grant: StoredGrant | undefined, now = Date.now()): number {
   const page = grant?.pages[0];
@@ -906,6 +954,134 @@ function grantScopeStateKey(scope: string): string {
   return GRANT_SCOPE_STATE_KEY_PREFIX + hexOf(sha256(asciiBytes(scope)));
 }
 
+function grantChapterStateKey(chapterUrl: string): string {
+  return GRANT_CHAPTER_STATE_KEY_PREFIX + hexOf(sha256(asciiBytes(chapterUrl)));
+}
+
+/** Chapter-folder scopes whose grants are persisted in the per-scope state keys. */
+function readGrantScopes(): string[] {
+  const value = parseStateJson(Application.getState(GRANT_SCOPES_STATE_KEY));
+  if (!isPlainRecord(value) || value["version"] !== 1 || !Array.isArray(value["scopes"])) return [];
+  const scopes: string[] = [];
+  for (const entry of value["scopes"] as unknown[]) {
+    if (typeof entry !== "string" || entry === "" || scopes.indexOf(entry) !== -1) continue;
+    scopes.push(entry);
+  }
+  return scopes;
+}
+
+function writeGrantScopes(scopes: string[]): void {
+  Application.setState(JSON.stringify({ version: 1, scopes }), GRANT_SCOPES_STATE_KEY);
+}
+
+/** Read one per-chapter grant, including manifests whose pages are split into chunks. */
+function readScopedGrant(scope: string): StoredGrant | undefined {
+  const scopeKey = grantScopeStateKey(scope);
+  const stored = parseStateJson(Application.getState(scopeKey));
+  if (!isPlainRecord(stored)) return undefined;
+  if (stored["version"] === 2) {
+    const manifest = stored as unknown as ChunkedGrantManifest;
+    const header = manifest.grant;
+    if (
+      manifest.scope !== scope ||
+      !isPlainRecord(header) ||
+      !Array.isArray(header.pages) ||
+      !isPlainRecord(header.config) ||
+      header.config["scheme"] !== "8" ||
+      !Number.isInteger(manifest.chunkCount) ||
+      manifest.chunkCount <= 0
+    ) {
+      return undefined;
+    }
+    const pages: ReaderPageRef[] = [];
+    for (let index = 0; index < manifest.chunkCount; index++) {
+      const chunk = parseStateJson(Application.getState(scopeKey + ":" + String(index)));
+      if (!Array.isArray(chunk)) return undefined;
+      for (const page of chunk as unknown[]) pages.push(page as ReaderPageRef);
+    }
+    if (pages.length === 0) return undefined;
+    return { ...header, pages };
+  }
+  const parsed = parseGrantStore(stored);
+  if (parsed === undefined) return undefined;
+  return parsed.grants[scope] ?? Object.values(parsed.grants)[0];
+}
+
+/** Persist one grant below the app's per-value state limit, chunking its pages if needed. */
+function writeScopedGrant(scope: string, grant: StoredGrant): void {
+  const scopeKey = grantScopeStateKey(scope);
+  const previous = parseStateJson(Application.getState(scopeKey));
+  const previousChunks =
+    isPlainRecord(previous) && previous["version"] === 2 && Number.isInteger(previous["chunkCount"])
+      ? (previous["chunkCount"] as number)
+      : 0;
+  const direct = JSON.stringify({ version: 1, grants: { [scope]: grant } } satisfies GrantStore);
+  let chunkCount = 0;
+  if (utf8ByteLength(direct) < GRANT_STATE_MAX_BYTES) {
+    Application.setState(direct, scopeKey);
+  } else {
+    // `JSON.stringify` of an array of objects is exactly "[" + the entries joined by "," + "]",
+    // so page JSON byte counts let us pack chunks without re-stringifying the growing array.
+    const chunks: string[] = [];
+    let current: string[] = [];
+    let currentBytes = 2;
+    for (const page of grant.pages) {
+      const pageText = JSON.stringify(page);
+      const pageBytes = utf8ByteLength(pageText);
+      const nextBytes = currentBytes + (current.length > 0 ? 1 : 0) + pageBytes;
+      if (current.length > 0 && nextBytes >= GRANT_STATE_MAX_BYTES) {
+        chunks.push("[" + current.join(",") + "]");
+        current = [pageText];
+        currentBytes = 2 + pageBytes;
+      } else {
+        current.push(pageText);
+        currentBytes = nextBytes;
+      }
+    }
+    if (current.length > 0) chunks.push("[" + current.join(",") + "]");
+    const manifest: ChunkedGrantManifest = {
+      version: 2,
+      scope,
+      chunkCount: chunks.length,
+      grant: { ...grant, pages: [] },
+    };
+    for (let index = 0; index < chunks.length; index++) {
+      Application.setState(chunks[index] ?? "[]", scopeKey + ":" + String(index));
+    }
+    Application.setState(JSON.stringify(manifest), scopeKey);
+    chunkCount = chunks.length;
+  }
+  for (let index = chunkCount; index < previousChunks; index++) {
+    Application.setState("", scopeKey + ":" + String(index));
+  }
+}
+
+function clearScopedGrant(scope: string): void {
+  const scopeKey = grantScopeStateKey(scope);
+  const previous = parseStateJson(Application.getState(scopeKey));
+  if (isPlainRecord(previous) && previous["version"] === 2 && Number.isInteger(previous["chunkCount"])) {
+    const chunks = Math.min(Number(previous["chunkCount"]), 100_000);
+    for (let index = 0; index < chunks; index++) {
+      Application.setState("", scopeKey + ":" + String(index));
+    }
+  }
+  Application.setState("", scopeKey);
+}
+
+/** Find a chapter's persisted grant without relying on the size-limited combined store. */
+function scopedGrantForChapter(chapterUrl: string): StoredGrant | undefined {
+  const pointer = parseStateJson(Application.getState(grantChapterStateKey(chapterUrl)));
+  if (typeof pointer === "string" && pointer !== "") {
+    const pointed = readScopedGrant(pointer);
+    if (pointed !== undefined && pointed.chapterUrl === chapterUrl) return pointed;
+  }
+  for (const scope of readGrantScopes()) {
+    const grant = readScopedGrant(scope);
+    if (grant !== undefined && grant.chapterUrl === chapterUrl) return grant;
+  }
+  return undefined;
+}
+
 /**
  * Recover a grant from its chapter-folder key when the combined grant store was
  * overwritten by another JS context. Older in-memory grants take part too, so a
@@ -915,11 +1091,8 @@ function scopeGrantForPath(path: string): StoredGrant | undefined {
   const scope = grantScopeOfPath(path);
   if (scope === undefined) return undefined;
   let best: StoredGrant | undefined;
-  const persisted = parseGrantStore(Application.getState(grantScopeStateKey(scope)));
-  if (persisted !== undefined) {
-    const grant = Object.values(persisted.grants)[0];
-    if (grant !== undefined && grantRemainingMs(grant) > 0) best = grant;
-  }
+  const persisted = readScopedGrant(scope);
+  if (persisted !== undefined && grantRemainingMs(persisted) > 0) best = persisted;
   if (grantsInMemory !== undefined) {
     for (const candidate of Object.values(grantsInMemory.grants)) {
       if (grantScopeOfPath(candidate.pages[0]?.path ?? "") !== scope) continue;
@@ -942,7 +1115,8 @@ function sameReaderConfig(left: ReaderProtectionConfig, right: ReaderProtectionC
 
 /** A still-usable stored grant for this chapter and reader config, if one exists. */
 function reusableChapterAccess(chapterUrl: string, config: ReaderProtectionConfig): ReaderChapterAccess | undefined {
-  const grant = readGrants()[chapterUrl];
+  let grant = readGrants()[chapterUrl];
+  if (grant === undefined) grant = scopedGrantForChapter(chapterUrl);
   if (grant === undefined || grant.pages.length === 0) return undefined;
   if (!sameReaderConfig(grant.config, config)) return undefined;
   if (!/^[a-f0-9]{64}$/.test(grant.privateKeyHex ?? "")) return undefined;
@@ -961,6 +1135,16 @@ function writeGrants(grants: Record<string, StoredGrant>): void {
   // Application state. Merge with the latest persisted grants so neither context's
   // chapter disappears from the shared store.
   const merged = readGrants();
+  // The combined store is trimmed to fit the app's state limit, so fold the per-chapter
+  // copies back in before deciding what to keep or evict.
+  for (const scope of readGrantScopes()) {
+    const grant = readScopedGrant(scope);
+    if (grant === undefined || grantRemainingMs(grant, now) <= 5_000) continue;
+    const key = grant.chapterUrl;
+    if (typeof key !== "string" || key === "") continue;
+    const existing = merged[key];
+    if (existing === undefined || receivedAtOf(grant) > receivedAtOf(existing)) merged[key] = grant;
+  }
   for (const key of Object.keys(grants)) {
     const incoming = grants[key];
     if (incoming === undefined) continue;
@@ -970,6 +1154,11 @@ function writeGrants(grants: Record<string, StoredGrant>): void {
   const keys = Object.keys(merged).filter((key) => grantRemainingMs(merged[key], now) > 5_000);
   keys.sort((left, right) => receivedAtOf(merged[left]) - receivedAtOf(merged[right]));
   const known: Record<string, StoredGrant> = { ...merged };
+  const knownScopes = new Set<string>(readGrantScopes());
+  for (const grant of Object.values(known)) {
+    const scope = grantScopeOfPath(grant.pages[0]?.path ?? "");
+    if (scope !== undefined) knownScopes.add(scope);
+  }
   while (keys.length > MAX_GRANTS) {
     const oldest = keys.shift();
     if (oldest !== undefined) delete merged[oldest];
@@ -979,34 +1168,46 @@ function writeGrants(grants: Record<string, StoredGrant>): void {
     const grant = merged[key];
     if (grant !== undefined) kept[key] = grant;
   }
-  // Keep one state key per manga/chapter folder as an authoritative copy. A writable
-  // `Application.setState` per chapter is atomic on its own, whereas the combined
-  // store is a read-modify-write that two JS contexts can race on.
+  // Keep one state key per manga/chapter folder as the authoritative copy, chunking a
+  // single large chapter so no value reaches the iOS 128 KiB state limit.
   const keptScopeKeys = new Set<string>();
   for (const key of Object.keys(kept)) {
     const grant = kept[key];
     if (grant === undefined) continue;
     const scope = grantScopeOfPath(grant.pages[0]?.path ?? "");
     if (scope === undefined) continue;
-    const scopeKey = grantScopeStateKey(scope);
-    keptScopeKeys.add(scopeKey);
-    Application.setState(JSON.stringify({ version: 1, grants: { [scope]: grant } }), scopeKey);
+    keptScopeKeys.add(scope);
+    writeScopedGrant(scope, grant);
+    Application.setState(JSON.stringify(scope), grantChapterStateKey(key));
   }
-  // Drop copies of old or evicted grants, but never one that is still in the combined store.
+  // Drop copies and pointers of old or evicted grants, but never one that is still kept.
+  for (const scope of knownScopes) {
+    if (!keptScopeKeys.has(scope)) clearScopedGrant(scope);
+  }
   for (const key of Object.keys(known)) {
     if (kept[key] !== undefined) continue;
-    const grant = known[key];
-    const scope = grantScopeOfPath(grant?.pages[0]?.path ?? "");
-    if (scope === undefined) continue;
-    const scopeKey = grantScopeStateKey(scope);
-    if (!keptScopeKeys.has(scopeKey)) Application.setState("", scopeKey);
+    Application.setState("", grantChapterStateKey(key));
   }
-  const store: GrantStore = { version: 1, grants: kept };
-  grantsInMemory = store;
+  writeGrantScopes(Array.from(keptScopeKeys));
+  // The combined store stays as a fast path for the image interceptor. It holds the
+  // newest grants that fit under the state limit; older chapters are recovered from
+  // their own state keys through findReaderPage/reusableChapterAccess.
+  const combined: Record<string, StoredGrant> = {};
+  for (let index = keys.length - 1; index >= 0; index--) {
+    const key = keys[index];
+    if (key === undefined) continue;
+    const grant = merged[key];
+    if (grant === undefined) continue;
+    const candidate: GrantStore = { version: 1, grants: { ...combined, [key]: grant } };
+    if (utf8ByteLength(JSON.stringify(candidate)) < GRANT_STATE_MAX_BYTES) combined[key] = grant;
+  }
+  const store: GrantStore = { version: 1, grants: combined };
+  grantsInMemory = { version: 1, grants: kept };
   grantStateWarningLogged = false;
   // iOS loses nested JS objects in Application state. JSON text survives the bridge and
   // lets the image interceptor (possibly in a fresh JS context) read the grant back.
-  Application.setState(JSON.stringify(store), GRANTS_STATE_KEY);
+  const text = JSON.stringify(store);
+  Application.setState(text, GRANTS_STATE_KEY);
 }
 
 /** Build the cipher URL the app's image loader fetches for one page. */

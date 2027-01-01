@@ -1729,6 +1729,100 @@ export async function verifyMadaraDex(bundlePath) {
           assertEqual(String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]), "RIFF", "the per-chapter copy must recover the page and its key");
           return bytes.length;
         });
+
+        await checkAsync("MadaraDex: large grants stay below the iOS 128 KiB state limit and recover from per-chapter keys", async () => {
+          const originalSetState = runtime.Application.setState;
+          const originalPageCount = fixture.state.reader.pageCount;
+          const originalPageChapter = fixture.state.reader.pageChapter;
+          const big = [
+            { chapterId: "chapter150", pages: 360 },
+            { chapterId: "chapter151", pages: 80 },
+            { chapterId: "chapter152", pages: 80 },
+            { chapterId: "chapter153", pages: 80 },
+            { chapterId: "chapter154", pages: 80 },
+          ];
+          const checksum = (value) => createHash("sha256").update(value).digest("hex");
+          const stateWrites = [];
+          runtime.Application.setState = (value, key) => {
+            const text = String(value ?? "");
+            const bytes = Buffer.byteLength(text, "utf8");
+            stateWrites.push({ key, bytes });
+            if (bytes >= 131072) throw new Error("not supported data must be less than 131072 bytes in size");
+            originalSetState(value, key);
+          };
+          const detailsByChapter = [];
+          try {
+            for (let index = 0; index < big.length; index++) {
+              const entry = big[index];
+              fixture.state.reader.pageCount = entry.pages;
+              fixture.state.reader.pageChapter = "big-" + index;
+              const details = await ext.getChapterDetails({ ...chapters[0], chapterId: entry.chapterId });
+              assertEqual(details.pages.length, entry.pages, "large reader page count for " + entry.chapterId);
+              detailsByChapter.push(details);
+              for (const cookie of ext.cookieStorage.cookies) ext.cookieStorage.deleteCookie(cookie);
+              ext.jar.clear();
+            }
+          } finally {
+            runtime.Application.setState = originalSetState;
+            fixture.state.reader.pageCount = originalPageCount;
+            fixture.state.reader.pageChapter = originalPageChapter;
+          }
+          assert(stateWrites.length > 0, "the large grants must be written to state");
+          assert(stateWrites.every((write) => write.bytes < 131072), "every state value must be below the iOS limit");
+          const storedText = runtime.Application.getState("MadaraDex:readerGrants");
+          assert(Buffer.byteLength(storedText, "utf8") < 131072, "the combined grant store must respect the iOS limit");
+          const stored = JSON.parse(storedText);
+          const oldestUrl = MADARADEX_DOMAIN + "/title/" + MADARADEX_SLUG + "/chapter150/";
+          const newestUrl = MADARADEX_DOMAIN + "/title/" + MADARADEX_SLUG + "/chapter154/";
+          assert(!stored.grants[oldestUrl], "the huge oldest grant must be trimmed out of the combined store");
+          assert(stored.grants[newestUrl], "the newest large grant should still be in the combined store");
+          const firstScope = "manga_6883c2688d44f/big-0";
+          const firstScopeKey = "MadaraDex:readerGrant:" + checksum(firstScope);
+          const firstManifest = JSON.parse(runtime.Application.getState(firstScopeKey));
+          assertEqual(firstManifest.version, 2, "a chapter larger than one state value must use a chunked manifest");
+          assert(firstManifest.chunkCount > 1, "the huge chapter must be split into multiple page chunks");
+          for (let index = 0; index < firstManifest.chunkCount; index++) {
+            const chunk = runtime.Application.getState(firstScopeKey + ":" + index);
+            assert(Array.isArray(JSON.parse(chunk)), "every page chunk must be a JSON array");
+            assert(Buffer.byteLength(chunk, "utf8") < 131072, "every page chunk must be below the iOS limit");
+          }
+          const freshRuntime = createRuntime({ handlers: fixture.handlers });
+          freshRuntime.Application.setState(storedText, "MadaraDex:readerGrants");
+          for (const suffix of ["MadaraDex:readerScopes", firstScopeKey, "MadaraDex:readerChapter:" + checksum(oldestUrl)]) {
+            const value = runtime.Application.getState(suffix);
+            assert(value !== undefined, "missing persisted state key " + suffix);
+            freshRuntime.Application.setState(value, suffix);
+          }
+          for (let index = 0; index < firstManifest.chunkCount; index++) {
+            const key = firstScopeKey + ":" + index;
+            freshRuntime.Application.setState(runtime.Application.getState(key), key);
+          }
+          const fresh = loadExtension(bundlePath, freshRuntime);
+          await fresh.extension.initialise();
+          fresh.extension.jar.record([{ name: "mdx_ready", value: "8.harness-session", domain: "madaradex.org", path: "/" }]);
+          const solvesBefore = fixture.state.reader.ownSolverRequests.length + fixture.state.reader.solverRequests.length;
+          const reused = await fresh.extension.getChapterDetails({ ...chapters[0], chapterId: "chapter150" });
+          assertEqual(reused.pages.length, 360, "the fresh context must reuse the chunked grant");
+          assertEqual(
+            fixture.state.reader.ownSolverRequests.length + fixture.state.reader.solverRequests.length,
+            solvesBefore,
+            "reusing a grant from a per-chapter key must not solve Turnstile again",
+          );
+          fixture.state.reader.pageCount = 360;
+          fixture.state.reader.pageChapter = "big-0";
+          let bytes;
+          try {
+            const [, data] = await freshRuntime.Application.scheduleRequest({ url: reused.pages[359], method: "GET" });
+            bytes = new Uint8Array(data);
+          } finally {
+            fixture.state.reader.pageCount = originalPageCount;
+            fixture.state.reader.pageChapter = originalPageChapter;
+          }
+          assertEqual(bytes.length, 34, "decrypted image length from the last page chunk");
+          assertEqual(String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]), "RIFF", "the chunked grant must restore every page");
+          assertEqual(fixture.state.reader.key.at(-1).proofValid, true, "the last chunk page key proof must be valid");
+          return storedText.length;
+        });
       }
     }
   }

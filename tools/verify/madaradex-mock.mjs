@@ -159,6 +159,8 @@ export function createMadaraDexHandlers() {
       key: [],
       events: [],
       cipherDelayMs: 0,
+      pageCount: 0,
+      pageChapter: "",
       image: [],
       omitCipher: false,
       badKey: false,
@@ -177,6 +179,29 @@ export function createMadaraDexHandlers() {
     state.requests.push({ method: req.method, url: req.url, body: req.body });
   };
 
+  const readerTicket = (kind, index) => {
+    const buffer = Buffer.alloc(24);
+    const value = ((kind << 24) | (index + 1)) >>> 0;
+    for (let offset = 0; offset < 24; offset += 4) buffer.writeUInt32BE(value, offset);
+    return buffer.toString("base64url");
+  };
+
+  /** Reader pages for the current fixture, optionally a large synthetic chapter. */
+  const readerPages = () => {
+    const count = state.reader.pageCount;
+    if (!Number.isInteger(count) || count <= 0) return READER_PAGES;
+    const chapter = state.reader.pageChapter || "chapter-1";
+    return Array.from({ length: count }, (_, index) => [
+      "/mdx-reader-image/manga_6883c2688d44f/" + chapter + "/" + String(index + 1).padStart(4, "0") + ".webp",
+      readerTicket(1, index),
+    ]);
+  };
+  const readerCipherTickets = () => {
+    const pages = readerPages();
+    if (pages === READER_PAGES) return READER_CACHE_TICKETS;
+    return pages.map((_, index) => readerTicket(2, index));
+  };
+
   const validPageProof = (req, expectsAsset) => {
     const proof = headerOf(req.headers, "x-mdx-reader-proof").split(".");
     if (proof.length !== 4 || state.reader.publicKeys.length === 0) return false;
@@ -185,7 +210,7 @@ export function createMadaraDexHandlers() {
     const asset = expectsAsset ? headerOf(req.headers, "x-mdx-cipher-asset") : "";
     const parts = [expectsAsset ? "reader-cipher-key-v1" : "reader-image-v1", grantId, timestamp, nonce, pathOf(req.url)];
     if (expectsAsset) parts.push(asset);
-    const granted = READER_PAGES.find(([, pageTicket]) => pageTicket === ticket);
+    const granted = readerPages().find(([, pageTicket]) => pageTicket === ticket);
     return (
       granted !== undefined &&
       state.reader.publicKeys.some((publicKey) => verifyReaderSignature(publicKey, parts.join("|"), signature))
@@ -317,13 +342,13 @@ export function createMadaraDexHandlers() {
           scheme: 8,
           serverTime: READER_SERVER_TIME,
           expiresAt: READER_EXPIRES_AT,
-          pages: READER_PAGES,
+          pages: readerPages(),
         };
         if (!state.reader.omitCipher) {
           data.cipher = {
             revision: READER_REVISION,
             revisionProof: READER_REVISION_PROOF,
-            tickets: READER_CACHE_TICKETS,
+            tickets: readerCipherTickets(),
           };
         }
         return JSON.stringify({
