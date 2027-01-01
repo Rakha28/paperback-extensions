@@ -31,7 +31,7 @@ The repository root is served from the `gh-pages` branch (built bundles: `versio
 | Extension | Site | Version | Notes |
 | --- | --- | --- | --- |
 | **HiperDex** | https://hiperdex.com (also served on hiperdex.tv) | 3.3.9 | New client-rendered tRPC SPA; accepts 0.8-era chapter ids |
-| **MadaraDex** | https://madaradex.org | 3.4.19 | Custom `madaradex-reader` theme; scheme 8 signed reader with automatic Turnstile solving through a self-hosted ProofOfBot solver (hosted API and app web view as fallbacks). **ToonTop** is still the alternative |
+| **MadaraDex** | https://madaradex.org | 3.4.20 | Custom `madaradex-reader` theme; scheme 8 signed reader with automatic Turnstile solving through a self-hosted ProofOfBot solver (hosted API and app web view as fallbacks). **ToonTop** is still the alternative |
 | **ToonTop** | https://toontop.io | 1.0.0 | **Recommended MadaraDex fallback.** Next.js data routes + JSON API: full chapter feed, home rails, local Top Today/Week/Month/Rated/Bookmarked rankings, genre search and 71 genres; page images on a Referer-gated CDN |
 | **ManhwaToon** | https://www.manhwatoon.com | 1.0.0 | Madara-Ember theme, no challenge on the reader; slug-scoped chapter lists, plain `data-src` page images behind a Referer-gated CDN (kept as a second fallback)
 | **ManhwaClub** | https://manhwaclub.net | 1.0.0 | Adult WordPress Madara catalogue; AJAX chapter list, slug-scoped chapters, lazy page images, four discover shelves and paged title/genre/status search. Strongest backup to ToonTop from the audience comparison |

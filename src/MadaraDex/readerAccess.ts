@@ -37,10 +37,14 @@ import { solveTurnstile } from "./turnstileSolver";
 
 /** Application-state key holding the grants of recently opened chapters. */
 const GRANTS_STATE_KEY = "MadaraDex:readerGrants";
+/** Prefix for a per-chapter-folder copy of a grant, so concurrent writers cannot lose one another's chapter. */
+const GRANT_SCOPE_STATE_KEY_PREFIX = "MadaraDex:readerGrant:";
 /** Application-state key caching entropy obtained from the web view. */
 const RANDOM_POOL_STATE_KEY = "MadaraDex:readerRandomPool";
 /** How many chapter grants are kept. */
-const MAX_GRANTS = 6;
+const MAX_GRANTS = 12;
+/** A stored grant is reused only when it still has this much lifetime left. */
+const GRANT_REUSE_MIN_REMAINING_MS = 45_000;
 /** The reader's cipher path prefix (from keiyoushi's ReaderInterceptor). */
 const CIPHER_PREFIX = "/mdx-reader-cipher/v1/";
 /** Signature label for the document challenge. */
@@ -855,6 +859,18 @@ function receivedAtOf(grant: StoredGrant | undefined): number {
   return grant?.pages[0]?.receivedAt ?? 0;
 }
 
+/** Lifetime left on a stored grant, measured locally so server/local clock skew does not matter. */
+function grantRemainingMs(grant: StoredGrant | undefined, now = Date.now()): number {
+  const page = grant?.pages[0];
+  if (grant === undefined || page === undefined) return 0;
+  const expiresAt = Math.min(grant.expiresAt, page.expiresAt);
+  if (!Number.isFinite(expiresAt) || !Number.isFinite(page.serverTime) || !Number.isFinite(page.receivedAt)) {
+    return 0;
+  }
+  const lifetimeMs = Math.min(300, Math.max(0, expiresAt - page.serverTime)) * 1000;
+  return lifetimeMs - Math.max(0, now - page.receivedAt);
+}
+
 function readGrants(): Record<string, StoredGrant> {
   const raw = Application.getState(GRANTS_STATE_KEY);
   const fromState = parseGrantStore(raw);
@@ -875,14 +891,117 @@ function readGrants(): Record<string, StoredGrant> {
   return out;
 }
 
+/** The manga/chapter folder shared by every reader page path of a chapter (e.g. `manga_abc/chapter-1`). */
+function grantScopeOfPath(path: string): string | undefined {
+  const clean = (path.split("#")[0] ?? path).split("?")[0] ?? path;
+  const segments = clean.split("/").filter((segment) => segment !== "");
+  if (segments.length < 3) return undefined;
+  const chapter = segments[segments.length - 2] ?? "";
+  const manga = segments[segments.length - 3] ?? "";
+  if (!manga.startsWith("manga_") || chapter === "") return undefined;
+  return manga + "/" + chapter;
+}
+
+function grantScopeStateKey(scope: string): string {
+  return GRANT_SCOPE_STATE_KEY_PREFIX + hexOf(sha256(asciiBytes(scope)));
+}
+
+/**
+ * Recover a grant from its chapter-folder key when the combined grant store was
+ * overwritten by another JS context. Older in-memory grants take part too, so a
+ * stale bridge read in this context cannot hide a grant it just authorized.
+ */
+function scopeGrantForPath(path: string): StoredGrant | undefined {
+  const scope = grantScopeOfPath(path);
+  if (scope === undefined) return undefined;
+  let best: StoredGrant | undefined;
+  const persisted = parseGrantStore(Application.getState(grantScopeStateKey(scope)));
+  if (persisted !== undefined) {
+    const grant = Object.values(persisted.grants)[0];
+    if (grant !== undefined && grantRemainingMs(grant) > 0) best = grant;
+  }
+  if (grantsInMemory !== undefined) {
+    for (const candidate of Object.values(grantsInMemory.grants)) {
+      if (grantScopeOfPath(candidate.pages[0]?.path ?? "") !== scope) continue;
+      if (grantRemainingMs(candidate) <= 0) continue;
+      if (best === undefined || receivedAtOf(candidate) > receivedAtOf(best)) best = candidate;
+    }
+  }
+  return best;
+}
+
+function sameReaderConfig(left: ReaderProtectionConfig, right: ReaderProtectionConfig): boolean {
+  return (
+    left.refreshUrl === right.refreshUrl &&
+    left.imagePrefix === right.imagePrefix &&
+    left.siteKey === right.siteKey &&
+    left.action === right.action &&
+    left.scheme === right.scheme
+  );
+}
+
+/** A still-usable stored grant for this chapter and reader config, if one exists. */
+function reusableChapterAccess(chapterUrl: string, config: ReaderProtectionConfig): ReaderChapterAccess | undefined {
+  const grant = readGrants()[chapterUrl];
+  if (grant === undefined || grant.pages.length === 0) return undefined;
+  if (!sameReaderConfig(grant.config, config)) return undefined;
+  if (!/^[a-f0-9]{64}$/.test(grant.privateKeyHex ?? "")) return undefined;
+  const remainingMs = grantRemainingMs(grant);
+  if (remainingMs <= GRANT_REUSE_MIN_REMAINING_MS) return undefined;
+  rememberPrivateKey(chapterUrl, bytesFromHex(grant.privateKeyHex));
+  console.log(
+    `MadaraDex reader: reusing stored authorization for ${chapterUrl} (${Math.floor(remainingMs / 1000)}s left)`,
+  );
+  return { chapterUrl, config: grant.config, pages: grant.pages, expiresAt: grant.expiresAt };
+}
+
 function writeGrants(grants: Record<string, StoredGrant>): void {
-  const now = Math.floor(Date.now() / 1000);
-  const keys = Object.keys(grants).filter((key) => (grants[key]?.expiresAt ?? 0) > now + 5);
+  const now = Date.now();
+  // Another JS context may have written a chapter grant since this context last read
+  // Application state. Merge with the latest persisted grants so neither context's
+  // chapter disappears from the shared store.
+  const merged = readGrants();
+  for (const key of Object.keys(grants)) {
+    const incoming = grants[key];
+    if (incoming === undefined) continue;
+    const existing = merged[key];
+    if (existing === undefined || receivedAtOf(incoming) >= receivedAtOf(existing)) merged[key] = incoming;
+  }
+  const keys = Object.keys(merged).filter((key) => grantRemainingMs(merged[key], now) > 5_000);
+  keys.sort((left, right) => receivedAtOf(merged[left]) - receivedAtOf(merged[right]));
+  const known: Record<string, StoredGrant> = { ...merged };
   while (keys.length > MAX_GRANTS) {
     const oldest = keys.shift();
-    if (oldest !== undefined) delete grants[oldest];
+    if (oldest !== undefined) delete merged[oldest];
   }
-  const store: GrantStore = { version: 1, grants };
+  const kept: Record<string, StoredGrant> = {};
+  for (const key of keys) {
+    const grant = merged[key];
+    if (grant !== undefined) kept[key] = grant;
+  }
+  // Keep one state key per manga/chapter folder as an authoritative copy. A writable
+  // `Application.setState` per chapter is atomic on its own, whereas the combined
+  // store is a read-modify-write that two JS contexts can race on.
+  const keptScopeKeys = new Set<string>();
+  for (const key of Object.keys(kept)) {
+    const grant = kept[key];
+    if (grant === undefined) continue;
+    const scope = grantScopeOfPath(grant.pages[0]?.path ?? "");
+    if (scope === undefined) continue;
+    const scopeKey = grantScopeStateKey(scope);
+    keptScopeKeys.add(scopeKey);
+    Application.setState(JSON.stringify({ version: 1, grants: { [scope]: grant } }), scopeKey);
+  }
+  // Drop copies of old or evicted grants, but never one that is still in the combined store.
+  for (const key of Object.keys(known)) {
+    if (kept[key] !== undefined) continue;
+    const grant = known[key];
+    const scope = grantScopeOfPath(grant?.pages[0]?.path ?? "");
+    if (scope === undefined) continue;
+    const scopeKey = grantScopeStateKey(scope);
+    if (!keptScopeKeys.has(scopeKey)) Application.setState("", scopeKey);
+  }
+  const store: GrantStore = { version: 1, grants: kept };
   grantsInMemory = store;
   grantStateWarningLogged = false;
   // iOS loses nested JS objects in Application state. JSON text survives the bridge and
@@ -917,6 +1036,11 @@ export function authorizeChapter(
   chapterUrl: string,
   cookies: ReadonlyArray<Cookie> = [],
 ): Promise<ReaderChapterAccess> {
+  const config = readReaderProtection(document);
+  if (config !== undefined) {
+    const cached = reusableChapterAccess(chapterUrl, config);
+    if (cached !== undefined) return Promise.resolve(cached);
+  }
   return serializeAuthorize(() => authorizeChapterUnlocked(document, chapterUrl, cookies));
 }
 
@@ -931,6 +1055,9 @@ async function authorizeChapterUnlocked(
       `MadaraDex: the chapter page at ${chapterUrl} carries no reader config, so its pages cannot be unlocked.`,
     );
   }
+  // A queued call for the same chapter can reuse the grant the previous call just wrote.
+  const cached = reusableChapterAccess(chapterUrl, config);
+  if (cached !== undefined) return cached;
   const claim = readChapterClaim(document);
   if (claim === "") {
     throw new Error(
@@ -1156,6 +1283,22 @@ export function findReaderPage(url: string): ReaderPageRef | undefined {
       }
     }
   }
+  if (pathMatches === 0) {
+    const scoped = scopeGrantForPath(requestPath);
+    if (scoped !== undefined) {
+      for (const page of scoped.pages) {
+        if (page.url === url) {
+          console.log("MadaraDex reader: recovered a stored page for " + url);
+          return page;
+        }
+        const storedPath = page.url.split("#")[0]?.split("?")[0];
+        if (storedPath === requestPath) {
+          pathMatches += 1;
+          pathMatch = page;
+        }
+      }
+    }
+  }
   if (pathMatches === 1 && !cleanUrl.includes("?") && pathMatch !== undefined) {
     console.log("MadaraDex reader: matched a stored page by path for " + url);
     return pathMatch;
@@ -1193,12 +1336,12 @@ function proofOf(
 const privateKeys = new Map<string, Uint8Array>();
 
 /** The key a chapter's page proofs are signed with, if the grant is still known. */
-function privateKeyFor(chapterUrl: string): Uint8Array | undefined {
+function privateKeyFor(chapterUrl: string, pagePath?: string): Uint8Array | undefined {
   const cached = privateKeys.get(chapterUrl);
   if (cached !== undefined) return cached;
   // The JS context can be recreated between getChapterDetails and the image requests,
   // so the key is persisted with the grant as well.
-  const grant = readGrants()[chapterUrl];
+  const grant = readGrants()[chapterUrl] ?? (pagePath === undefined ? undefined : scopeGrantForPath(pagePath));
   if (grant === undefined || typeof grant.privateKeyHex !== "string" || grant.privateKeyHex === "") return undefined;
   const restored = bytesFromHex(grant.privateKeyHex);
   privateKeys.set(chapterUrl, restored);
@@ -1212,7 +1355,7 @@ function rememberPrivateKey(chapterUrl: string, privateKey: Uint8Array): void {
 
 /** Signed headers for one page proof. A direct image uses no cipher asset or revision. */
 export async function signedReaderHeaders(page: ReaderPageRef, useAsset: boolean): Promise<Record<string, string>> {
-  const privateKey = privateKeyFor(page.chapterUrl);
+  const privateKey = privateKeyFor(page.chapterUrl, page.path);
   if (privateKey === undefined) {
     throw new Error("MadaraDex: this chapter's reader key is gone; reopen the chapter.");
   }

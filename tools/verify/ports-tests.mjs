@@ -13,6 +13,7 @@ import {
   assertEqual,
   assertIncludes,
 } from "./runtime.mjs";
+import { createHash } from "node:crypto";
 import {
   createHiperdexHandlers,
   CDN as HIPERDEX_CDN,
@@ -1218,6 +1219,18 @@ export async function verifyMadaraDex(bundlePath) {
           return grant.token;
         });
 
+        await checkAsync("MadaraDex: reopening a chapter reuses its unexpired grant without another solve", async () => {
+          const ownSolves = fixture.state.reader.ownSolverRequests.length;
+          const hostedSolves = fixture.state.reader.solverRequests.length;
+          const challenges = fixture.state.reader.challenge.length;
+          const reopened = await ext.getChapterDetails(chapters[0]);
+          assertEqual(JSON.stringify(reopened.pages), JSON.stringify(MADARADEX_PAGES), "cached page URLs and order");
+          assertEqual(fixture.state.reader.ownSolverRequests.length, ownSolves, "reopening must not call the self-hosted solver again");
+          assertEqual(fixture.state.reader.solverRequests.length, hostedSolves, "reopening must not call the hosted solver again");
+          assertEqual(fixture.state.reader.challenge.length, challenges, "reopening must not start another challenge");
+          return reopened.pages.length;
+        });
+
         await checkAsync("MadaraDex: a page key is signed and the cipher bytes decrypt to the image", async () => {
           ext.jar.record([{ name: "mdx_ready", value: "8.harness-session", domain: "madaradex.org", path: "/" }]);
           const [cipherResponse, data] = await runtime.Application.scheduleRequest({ url: chapterDetails.pages[0], method: "GET" });
@@ -1502,7 +1515,7 @@ export async function verifyMadaraDex(bundlePath) {
           const hostedBefore = fixture.state.reader.solverRequests.length;
           let fallbackDetails = null;
           try {
-            fallbackDetails = await ext.getChapterDetails({ ...chapters[0], chapterId: "chapter133" });
+            fallbackDetails = await ext.getChapterDetails({ ...chapters[0], chapterId: "chapter135" });
           } finally {
             fixture.state.reader.ownSolverFails = false;
             for (const cookie of ext.cookieStorage.cookies) ext.cookieStorage.deleteCookie(cookie);
@@ -1516,7 +1529,7 @@ export async function verifyMadaraDex(bundlePath) {
           );
           const hosted = fixture.state.reader.solverRequests.at(-1);
           const hostedBody = JSON.parse(hosted.body);
-          assertEqual(hostedBody.url, "https://madaradex.org/title/" + MADARADEX_SLUG + "/chapter133/", "hosted fallback chapter URL");
+          assertEqual(hostedBody.url, "https://madaradex.org/title/" + MADARADEX_SLUG + "/chapter135/", "hosted fallback chapter URL");
           assertEqual(hostedBody.sitekey, "0x4AAAAAAGNLR_CpM-A7cc8i", "hosted fallback site key");
           assertEqual(hostedBody.action, "mdx_reader_document", "hosted fallback action");
           assert(hostedBody.proxy && hostedBody.proxy.type === "http" && hostedBody.proxy.host === "1.2.3.4", "hosted fallback must use a fresh public proxy");
@@ -1566,6 +1579,39 @@ export async function verifyMadaraDex(bundlePath) {
           assertEqual(fixture.state.reader.ownSolverRequests.length, ownBefore + 2, "the self-hosted solver must be retried exactly once");
           assertEqual(fixture.state.reader.solverRequests.length, hostedBefore, "the hosted fallback must not run when the retry succeeds");
           return retried.pages.length;
+        });
+
+        await checkAsync("MadaraDex: grant storage keeps more than six active chapters", async () => {
+          const chapterIds = ["chapter140", "chapter141", "chapter142", "chapter143", "chapter144", "chapter145", "chapter146"];
+          for (const chapterId of chapterIds) {
+            const details = await ext.getChapterDetails({ ...chapters[0], chapterId });
+            assertEqual(details.pages.length, 2, "reader pages for " + chapterId);
+            for (const cookie of ext.cookieStorage.cookies) ext.cookieStorage.deleteCookie(cookie);
+            ext.jar.clear();
+          }
+          const stored = JSON.parse(runtime.Application.getState("MadaraDex:readerGrants"));
+          for (const chapterId of chapterIds) {
+            const url = MADARADEX_DOMAIN + "/title/" + MADARADEX_SLUG + "/" + chapterId + "/";
+            assert(stored.grants[url], "grant must still be stored for active " + chapterId);
+          }
+          return chapterIds.length;
+        });
+
+        await checkAsync("MadaraDex: a fresh context recovers a chapter after the combined grant store is overwritten", async () => {
+          const scopeKey = "MadaraDex:readerGrant:" + createHash("sha256").update("manga_6883c2688d44f/chapter-1").digest("hex");
+          const scoped = runtime.Application.getState(scopeKey);
+          assert(typeof scoped === "string" && scoped.length > 0, "the per-chapter grant copy must be persisted");
+          const freshRuntime = createRuntime({ handlers: fixture.handlers });
+          freshRuntime.Application.setState(JSON.stringify({ version: 1, grants: {} }), "MadaraDex:readerGrants");
+          freshRuntime.Application.setState(scoped, scopeKey);
+          const fresh = loadExtension(bundlePath, freshRuntime);
+          await fresh.extension.initialise();
+          fresh.extension.jar.record([{ name: "mdx_ready", value: "8.harness-session", domain: "madaradex.org", path: "/" }]);
+          const [, data] = await freshRuntime.Application.scheduleRequest({ url: MADARADEX_PAGES[0], method: "GET" });
+          const bytes = new Uint8Array(data);
+          assertEqual(bytes.length, 34, "decrypted image length after losing the combined grant store");
+          assertEqual(String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]), "RIFF", "the per-chapter copy must recover the page and its key");
+          return bytes.length;
         });
       }
     }
