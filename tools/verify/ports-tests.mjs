@@ -1113,6 +1113,94 @@ export async function verifyMadaraDex(bundlePath) {
         });
       }
 
+      // When the detail toolbar exposes "Page 1 of N", remaining AJAX pages are fetched together.
+      {
+        const events = [];
+        const rowHtml = (number) =>
+          '<li class="wp-manga-chapter"><a href="' +
+          MADARADEX_DOMAIN +
+          "/title/parallel-series/chapter-" +
+          number +
+          '/"><span class="mdxr-chapter-name" data-chapter-number="' +
+          number +
+          '">Chapter ' +
+          number +
+          "</span></a></li>";
+        const parallelDetail = {
+          name: "parallel-series-detail",
+          match: (req) => req.method === "GET" && new URL(req.url).pathname === "/title/parallel-series/",
+          headers: { "Content-Type": "text/html" },
+          body:
+            '<html><body><div class="listing-chapters_wrap"><ul class="main version-chap">' +
+            [20, 19, 18, 17, 16].map(rowHtml).join("") +
+            '</ul></div><nav class="mdxr-chapter-toolbar"><span>Page 1 of 3 (20 chapters)</span><a rel="next" href="' +
+            MADARADEX_DOMAIN +
+            '/title/parallel-series/?mdxr_chapter_page=2">Next page</a></nav></body></html>',
+        };
+        const parallelAjax = {
+          name: "parallel-series-ajax",
+          match: (req) => /\/title\/parallel-series\/ajax\/chapters\/?$/.test(new URL(req.url).pathname),
+          headers: { "Content-Type": "text/html" },
+          body: async (req) => {
+            const page = Number(new URL(req.url).searchParams.get("mdxr_chapter_page") ?? "1");
+            events.push("start:" + page);
+            await new Promise((resolve) => setTimeout(resolve, page === 2 ? 40 : 5));
+            const numbers = page === 2 ? [15, 14, 13, 12, 11, 10] : [9, 8, 7, 6, 5, 4, 3, 2, 1];
+            events.push("end:" + page);
+            return (
+              '<ul class="mdxr-chapter-rows">' +
+              numbers.map(rowHtml).join("") +
+              '</ul><nav class="mdxr-chapter-toolbar"><span>Page ' +
+              page +
+              " of 3</span>" +
+              (page < 3
+                ? '<a rel="next" href="' +
+                  MADARADEX_DOMAIN +
+                  "/title/parallel-series/?mdxr_chapter_page=" +
+                  (page + 1) +
+                  '">Next page</a>'
+                : "") +
+              "</nav>"
+            );
+          },
+        };
+        fixture.handlers.unshift(parallelDetail, parallelAjax);
+        try {
+          await checkAsync("MadaraDex: chapter AJAX pages after a known page count load in parallel", async () => {
+            const parallelChapters = await ext.getChapters({ ...details, mangaId: "parallel-series" });
+            assertEqual(parallelChapters.length, 20, "parallel AJAX pagination merges every chapter");
+            assertEqual(
+              new Set(parallelChapters.map((chapter) => chapter.chapterId)).size,
+              20,
+              "no duplicate chapter ids",
+            );
+            for (let number = 1; number <= 20; number += 1) {
+              assert(
+                parallelChapters.some((chapter) => chapter.chapNum === number),
+                "missing chapter " + number,
+              );
+            }
+            const page2Start = events.indexOf("start:2");
+            const page2End = events.indexOf("end:2");
+            const page3Start = events.indexOf("start:3");
+            assert(
+              page2Start !== -1 && page2End !== -1 && page3Start !== -1,
+              "both AJAX pages should be requested: " + JSON.stringify(events),
+            );
+            assert(
+              page3Start < page2End,
+              "page 3 should start before the slow page 2 finishes: " + JSON.stringify(events),
+            );
+            return events.join(",");
+          });
+        } finally {
+          for (const handler of [parallelDetail, parallelAjax]) {
+            const index = fixture.handlers.indexOf(handler);
+            if (index >= 0) fixture.handlers.splice(index, 1);
+          }
+        }
+      }
+
       // The reader asks the web view for entropy and for the Turnstile token, so the stub
       // answers both and records what the extension built.
       const originalWebView = runtime.Application.executeInWebView;
@@ -1308,6 +1396,28 @@ export async function verifyMadaraDex(bundlePath) {
           return bytes.length;
         });
 
+        await checkAsync("MadaraDex: a page key is requested while its cipher image is still downloading", async () => {
+          fixture.state.reader.events.length = 0;
+          fixture.state.reader.cipherDelayMs = 40;
+          let bytes = new Uint8Array(0);
+          try {
+            const [, data] = await runtime.Application.scheduleRequest({ url: chapterDetails.pages[1], method: "GET" });
+            bytes = new Uint8Array(data);
+          } finally {
+            fixture.state.reader.cipherDelayMs = 0;
+            for (const cookie of ext.cookieStorage.cookies) ext.cookieStorage.deleteCookie(cookie);
+            ext.jar.clear();
+          }
+          assertEqual(bytes.length, 34, "prefetched page decrypts to the fixture image");
+          const keyAt = fixture.state.reader.events.indexOf("key");
+          const cipherAt = fixture.state.reader.events.indexOf("cipher-response");
+          assert(
+            keyAt !== -1 && cipherAt !== -1 && keyAt < cipherAt,
+            "the key POST must start before the cipher response arrives: " + JSON.stringify(fixture.state.reader.events),
+          );
+          return fixture.state.reader.events.join(",");
+        });
+
         await checkAsync("MadaraDex: an unavailable cipher cache falls back to the signed direct image", async () => {
           const imagesBefore = fixture.state.reader.image.length;
           const keysBefore = fixture.state.reader.key.length;
@@ -1316,6 +1426,8 @@ export async function verifyMadaraDex(bundlePath) {
           try {
             const [, data] = await runtime.Application.scheduleRequest({ url: chapterDetails.pages[1], method: "GET" });
             bytes = new Uint8Array(data);
+            // Let the key prefetch started for the cipher GET settle before counting keys.
+            await new Promise((resolve) => setTimeout(resolve, 0));
           } finally {
             fixture.state.reader.cipherStatus = 0;
             for (const cookie of ext.cookieStorage.cookies) ext.cookieStorage.deleteCookie(cookie);
@@ -1323,7 +1435,11 @@ export async function verifyMadaraDex(bundlePath) {
           }
           assertEqual(bytes.length, 34, "direct fallback image length");
           assertEqual(String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]), "RIFF", "direct fallback image bytes");
-          assertEqual(fixture.state.reader.key.length, keysBefore, "a missing cipher body must not request a page key");
+          assertEqual(
+            fixture.state.reader.key.length,
+            keysBefore + 1,
+            "the cipher GET prefetches exactly one page key alongside the body",
+          );
           assertEqual(fixture.state.reader.image.length, imagesBefore + 1, "the signed direct image should be requested");
           const signed = fixture.state.reader.image.at(-1);
           assertEqual(signed.proofValid, true, "the cache-miss proof must use reader-image-v1 without an asset");

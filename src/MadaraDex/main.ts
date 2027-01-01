@@ -291,27 +291,46 @@ export class MadaraDexExtension implements ExtensionImpl<typeof MadaraDexConfig>
 
     const rows = parseChapterRows($);
     const seen = new Set(rows.map((row) => row.chapterId));
-    let pagination = readChapterPagination($);
-    let nextPage = rows.length > 0 ? 2 : 1;
+    const pagination = readChapterPagination($);
     let continuePaging = rows.length === 0 || pagination.hasNext;
 
-    // The site paginates the chapter list server-side behind the same mdxr_chapter_page
-    // parameter: past the last page the AJAX endpoint answers 404 (keiyoushi relies on that).
-    for (let guard = 0; continuePaging && guard < MAX_CHAPTER_PAGES; guard++) {
-      const pageDocument = await requestHtmlOrUndefined(chapterListPageUrl(resolved.slug, nextPage));
-      if (pageDocument === undefined) break;
-
+    const mergePage = (pageDocument: Awaited<ReturnType<typeof requestHtmlOrUndefined>>): boolean => {
+      if (pageDocument === undefined) return false;
       const fresh = parseChapterRows(pageDocument).filter((row) => !seen.has(row.chapterId));
       // A page beyond the range is clamped to the last one, so no fresh rows means "done".
-      if (fresh.length === 0) break;
+      if (fresh.length === 0) return false;
       for (const row of fresh) {
         seen.add(row.chapterId);
         rows.push(row);
       }
+      return true;
+    };
 
-      pagination = readChapterPagination(pageDocument);
-      continuePaging = pagination.hasNext;
-      nextPage += 1;
+    // The site paginates the chapter list server-side behind the same mdxr_chapter_page
+    // parameter: past the last page the AJAX endpoint answers 404 (keiyoushi relies on that).
+    // When the toolbar exposes "Page 1 of N", fetch all remaining AJAX pages together;
+    // they are independent, so sequential RTTs only made long series slower to open.
+    const firstAjaxPage = rows.length > 0 ? 2 : 1;
+    const lastPage = Math.min(pagination.totalPages ?? 0, MAX_CHAPTER_PAGES);
+    if (continuePaging && pagination.totalPages !== undefined && lastPage >= firstAjaxPage) {
+      const pageNumbers: number[] = [];
+      for (let page = firstAjaxPage; page <= lastPage; page++) pageNumbers.push(page);
+      const documents = await Promise.all(
+        pageNumbers.map((page) => requestHtmlOrUndefined(chapterListPageUrl(resolved.slug, page))),
+      );
+      for (const pageDocument of documents) {
+        if (pageDocument === undefined || !mergePage(pageDocument)) break;
+        continuePaging = readChapterPagination(pageDocument).hasNext;
+        if (!continuePaging) break;
+      }
+    } else if (continuePaging) {
+      let nextPage = firstAjaxPage;
+      for (let guard = 0; continuePaging && guard < MAX_CHAPTER_PAGES; guard++) {
+        const pageDocument = await requestHtmlOrUndefined(chapterListPageUrl(resolved.slug, nextPage));
+        if (pageDocument === undefined || !mergePage(pageDocument)) break;
+        continuePaging = readChapterPagination(pageDocument).hasNext;
+        nextPage += 1;
+      }
     }
 
     if (rows.length === 0) {

@@ -11,7 +11,7 @@ import {
 import * as cheerio from "cheerio";
 import type { CheerioAPI } from "cheerio";
 import { DOMAIN, IMAGE_AUTH_COOKIE, LAST_CHAPTER_URL_STATE_KEY } from "./models";
-import { findReaderPage, resolveReaderPage, signedReaderHeaders } from "./readerAccess";
+import { findReaderPage, prefetchReaderKey, resolveReaderPage, signedReaderHeaders } from "./readerAccess";
 import { slugFromTitleUrl } from "./parsers";
 import { BypassCookieJar } from "./bypassCookies";
 
@@ -84,6 +84,9 @@ export class MadaraDexInterceptor extends PaperbackInterceptor {
         for (const [name, value] of Object.entries(await signedReaderHeaders(readerPage, false))) {
           setHeader(headers, name, value);
         }
+      } else if (request.method === "GET" && request.url.includes("/mdx-reader-cipher/")) {
+        // Overlap the signed key POST with the cipher GET instead of paying two RTTs per page.
+        prefetchReaderKey(readerPage);
       }
       setHeader(headers, "referer", readerPage.chapterUrl);
       setHeader(headers, "sec-fetch-mode", "same-origin");

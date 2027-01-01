@@ -157,6 +157,8 @@ export function createMadaraDexHandlers() {
       challenge: [],
       grant: [],
       key: [],
+      events: [],
+      cipherDelayMs: 0,
       image: [],
       omitCipher: false,
       badKey: false,
@@ -537,6 +539,7 @@ export function createMadaraDexHandlers() {
         req.url.indexOf("/mdx-reader-cipher/v1/") === -1,
       headers: { "Content-Type": "text/plain", "X-MDX-Cipher-Key": "1" },
       body: (req) => {
+        state.reader.events.push("key");
         state.reader.key.push({
           proof: headerOf(req.headers, "x-mdx-reader-proof"),
           proofValid: validPageProof(req, true),
@@ -553,7 +556,13 @@ export function createMadaraDexHandlers() {
       // Reader step 4: the encrypted page body (iv || GCM ciphertext + tag).
       match: (req) => req.method === "GET" && req.url.indexOf("/mdx-reader-cipher/v1/") !== -1,
       headers: { "Content-Type": "application/octet-stream", "X-MDX-Cipher-Image": "1" },
-      body: () => encryptReaderImage(),
+      body: async () => {
+        if (state.reader.cipherDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, state.reader.cipherDelayMs));
+        }
+        state.reader.events.push("cipher-response");
+        return encryptReaderImage();
+      },
     },
     {
       name: "madaradex-reader-signed-image",

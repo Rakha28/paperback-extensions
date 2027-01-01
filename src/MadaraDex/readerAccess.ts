@@ -1383,6 +1383,90 @@ function responseHeader(response: Response, name: string): string {
   return "";
 }
 
+/** Prefetched page keys stay around briefly in case the cipher request is still in flight. */
+const READER_KEY_CACHE_TTL_MS = 30_000;
+type CachedReaderKey = { promise: Promise<Uint8Array | undefined>; expiresAt: number };
+const readerKeys = new Map<string, CachedReaderKey>();
+
+function readerKeyId(page: ReaderPageRef): string {
+  return page.chapterUrl + "\n" + page.url + "\n" + page.grantId;
+}
+
+function pruneReaderKeys(now: number): void {
+  for (const [id, entry] of readerKeys) {
+    if (entry.expiresAt <= now) readerKeys.delete(id);
+  }
+}
+
+/** Signed page-key POST. Also started before the cipher GET so both requests overlap. */
+async function fetchReaderKey(page: ReaderPageRef): Promise<Uint8Array | undefined> {
+  const keyRequest: Request = {
+    url: page.imageUrl,
+    method: "POST",
+    headers: {
+      ...(await signedReaderHeaders(page, true)),
+      "sec-fetch-mode": "same-origin",
+      "sec-fetch-site": "same-origin",
+      "sec-fetch-dest": "empty",
+      accept: "*/*",
+      referer: page.chapterUrl,
+      origin: originOf(page.chapterUrl),
+    },
+    body: "",
+  };
+  const [keyResponse, keyData] = await Application.scheduleRequest(keyRequest);
+  // Rate limiting is a response to handle, not a missing cache to bypass with more traffic.
+  if (keyResponse.status === 429) {
+    throw new ReaderRateLimitError("MadaraDex reader: the site is rate limiting page keys (HTTP 429); retry shortly.");
+  }
+  if (keyResponse.status !== 200 || responseHeader(keyResponse, "x-mdx-cipher-key") !== "1") {
+    console.log(
+      "MadaraDex reader: page key refused (HTTP " +
+        keyResponse.status +
+        ", x-mdx-cipher-key=" +
+        (responseHeader(keyResponse, "x-mdx-cipher-key") || "none") +
+        ")",
+    );
+    return undefined;
+  }
+  const key = base64Decode(Application.arrayBufferToUTF8String(keyData).trim());
+  if (key.length !== 32) {
+    console.log("MadaraDex reader: page key has unexpected length " + key.length);
+    return undefined;
+  }
+  return key;
+}
+
+function startReaderKey(page: ReaderPageRef): Promise<Uint8Array | undefined> {
+  const now = Date.now();
+  pruneReaderKeys(now);
+  const id = readerKeyId(page);
+  const cached = readerKeys.get(id);
+  if (cached !== undefined && cached.expiresAt > now) return cached.promise;
+  const promise = fetchReaderKey(page);
+  // A prefetch may never be consumed (e.g. the cipher cache answered 404).
+  promise.catch(() => undefined);
+  readerKeys.set(id, { promise, expiresAt: now + READER_KEY_CACHE_TTL_MS });
+  return promise;
+}
+
+/** Start the signed key POST while the image loader is still downloading the cipher body. */
+export function prefetchReaderKey(page: ReaderPageRef): void {
+  if (page.asset === "") return;
+  void startReaderKey(page);
+}
+
+function discardReaderKey(page: ReaderPageRef): void {
+  readerKeys.delete(readerKeyId(page));
+}
+
+/** One key request per page delivery, shared with an in-flight prefetch. */
+function takeReaderKey(page: ReaderPageRef): Promise<Uint8Array | undefined> {
+  const promise = startReaderKey(page);
+  discardReaderKey(page);
+  return promise;
+}
+
 /** Scheme 8's cached delivery: signed key POST plus encrypted same-origin GET. */
 async function decryptCachedReaderPage(page: ReaderPageRef, response: Response, encrypted: ArrayBuffer): Promise<ArrayBuffer | undefined> {
   if (
@@ -1405,41 +1489,9 @@ async function decryptCachedReaderPage(page: ReaderPageRef, response: Response, 
     return undefined;
   }
 
-  const keyRequest: Request = {
-    url: page.imageUrl,
-    method: "POST",
-    headers: {
-      ...(await signedReaderHeaders(page, true)),
-      "sec-fetch-mode": "same-origin",
-      "sec-fetch-site": "same-origin",
-      "sec-fetch-dest": "empty",
-      accept: "*/*",
-      referer: page.chapterUrl,
-      origin: originOf(page.chapterUrl),
-    },
-    body: "",
-  };
   try {
-    const [keyResponse, keyData] = await Application.scheduleRequest(keyRequest);
-    // Rate limiting is a response to handle, not a missing cache to bypass with more traffic.
-    if (keyResponse.status === 429) {
-      throw new ReaderRateLimitError("MadaraDex reader: the site is rate limiting page keys (HTTP 429); retry shortly.");
-    }
-    if (keyResponse.status !== 200 || responseHeader(keyResponse, "x-mdx-cipher-key") !== "1") {
-      console.log(
-        "MadaraDex reader: page key refused (HTTP " +
-          keyResponse.status +
-          ", x-mdx-cipher-key=" +
-          (responseHeader(keyResponse, "x-mdx-cipher-key") || "none") +
-          ")",
-      );
-      return undefined;
-    }
-    const key = base64Decode(Application.arrayBufferToUTF8String(keyData).trim());
-    if (key.length !== 32) {
-      console.log("MadaraDex reader: page key has unexpected length " + key.length);
-      return undefined;
-    }
+    const key = await takeReaderKey(page);
+    if (key === undefined) return undefined;
     const plain = gcm(key, bytes.subarray(0, 12)).decrypt(bytes.subarray(12));
     const type = CIPHER_IMAGE_TYPES[plain[0] ?? 0];
     if (type === undefined || plain.length <= 1) {
@@ -1523,5 +1575,8 @@ async function fetchDirectReaderImage(page: ReaderPageRef): Promise<ArrayBuffer>
 export async function resolveReaderPage(page: ReaderPageRef, response: Response, data: ArrayBuffer): Promise<ArrayBuffer> {
   if (page.asset === "") return validateDirectReaderImage(page, response, data);
   const cached = await decryptCachedReaderPage(page, response, data);
-  return cached === undefined ? fetchDirectReaderImage(page) : cached;
+  if (cached !== undefined) return cached;
+  // The cipher body was missing/refused: do not reuse its prefetched key for a later delivery.
+  discardReaderKey(page);
+  return fetchDirectReaderImage(page);
 }
